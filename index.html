@@ -214,7 +214,7 @@
             <span class="sidebar-label">Watch Party</span>
             <span class="sidebar-badge party-sidebar-dot" id="sidebar-party-dot" hidden>LIVE</span>
           </a>
-          <a href="javascript:void(0)" class="sidebar-item" id="nav-algorithm" data-nav="algorithm" title="Inspect &amp; Tune Your Personal Algorithm">
+          <a href="javascript:void(0)" class="sidebar-item" id="nav-algorithm" data-nav="algorithm" title="Settings: features and your personal algorithm">
             <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
               <line x1="4" y1="21" x2="4" y2="14"></line>
               <line x1="4" y1="10" x2="4" y2="3"></line>
@@ -226,7 +226,7 @@
               <line x1="9" y1="8" x2="15" y2="8"></line>
               <line x1="17" y1="16" x2="23" y2="16"></line>
             </svg>
-            <span class="sidebar-label">My Algorithm</span>
+            <span class="sidebar-label">Settings</span>
           </a>
           <a href="javascript:void(0)" class="sidebar-item" id="nav-suggest" data-nav="suggest">
             <svg viewBox="0 0 24 24" width="20" height="20" fill="currentColor">
@@ -425,6 +425,16 @@
                       </svg>
                       <span id="watch-like-label">Like</span>
                     </button>
+                    <div class="ryd-counts" id="watch-ryd" role="img" hidden>
+                      <span class="ryd-stat">
+                        <svg viewBox="0 0 24 24" width="15" height="15" fill="currentColor" aria-hidden="true"><path d="M1 21h4V9H1v12zm22-11c0-1.1-.9-2-2-2h-6.31l.95-4.57.03-.32c0-.41-.17-.79-.44-1.06L14.17 1 7.59 7.59C7.22 7.95 7 8.45 7 9v10c0 1.1.9 2 2 2h9c.83 0 1.54-.5 1.84-1.22l3.02-7.05c.09-.23.14-.47.14-.73v-2z"></path></svg>
+                        <span id="watch-ryd-likes"></span>
+                      </span>
+                      <span class="ryd-stat">
+                        <svg viewBox="0 0 24 24" width="15" height="15" fill="currentColor" aria-hidden="true"><path d="M15 3H6c-.83 0-1.54.5-1.84 1.22l-3.02 7.05c-.09.23-.14.47-.14.73v2c0 1.1.9 2 2 2h6.31l-.95 4.57-.03.32c0 .41.17.79.44 1.06L9.83 23l6.59-6.59c.36-.36.58-.86.58-1.41V5c0-1.1-.9-2-2-2zm4 0v12h4V3h-4z"></path></svg>
+                        <span id="watch-ryd-dislikes"></span>
+                      </span>
+                    </div>
                     <button class="btn-pill" id="watch-btn-later" data-action="later">
                       <svg viewBox="0 0 24 24" width="18" height="18" fill="currentColor">
                         <path d="M12 2C6.5 2 2 6.5 2 12s4.5 10 10 10 10-4.5 10-10S17.5 2 12 2zm4.2 14.2L11 13V7h1.5v5.2l4.5 2.7-.8 1.3z"></path>
@@ -760,22 +770,49 @@
 
     <!-- Personal Algorithm Tuning & Visualization Modal -->
     <div class="modal" id="algorithm-modal" hidden>
-      <div class="modal-card modal-card--algorithm" role="dialog" aria-modal="true" aria-label="My Algorithm">
+      <div class="modal-card modal-card--algorithm settings-on-features" role="dialog" aria-modal="true" aria-label="Settings">
         <button class="modal-close" id="btn-close-algorithm" data-action="close-algorithm" aria-label="Close">×</button>
         <div class="algo-modal-header">
           <div class="algo-badge">100% Client-Side • Zero Telemetry</div>
-          <h2>My Algorithm</h2>
+          <h2>Settings</h2>
           <p class="algo-subtitle">Transparent mathematical weights calculated directly inside your browser. Inspect your current taste profile and tune how your feed explores.</p>
         </div>
 
         <div class="algo-tabs">
-          <button type="button" class="algo-tab-btn active" data-tab="visualize">Taste Breakdown</button>
+          <button type="button" class="algo-tab-btn active" data-tab="features">Features</button>
+          <button type="button" class="algo-tab-btn" data-tab="visualize">Taste Breakdown</button>
           <button type="button" class="algo-tab-btn" data-tab="tune">Tuning Sliders</button>
           <button type="button" class="algo-tab-btn" data-tab="categories">Category Boosts</button>
         </div>
 
+        <!-- Tab 0: Feature switches -->
+        <div class="algo-tab-pane" id="pane-algo-features">
+          <p class="algo-slider-desc">Choose which community services fmhytube may contact. Requests include YouTube video IDs and, like any web request, your IP address. Your choices are saved only in this browser.</p>
+          <label class="settings-row" for="setting-sponsorblock">
+            <span class="settings-row-text">
+              <span class="settings-row-title" id="setting-sponsorblock-title">Skip sponsors (SponsorBlock)</span>
+              <span class="settings-row-desc" id="setting-sponsorblock-desc">Skips sponsor, self-promo, interaction, intro and outro segments while you watch. Sends the ID of the video you play to sponsor.ajay.app.</span>
+            </span>
+            <input type="checkbox" class="settings-switch" id="setting-sponsorblock" role="switch" aria-labelledby="setting-sponsorblock-title" aria-describedby="setting-sponsorblock-desc" />
+          </label>
+          <label class="settings-row" for="setting-dearrow">
+            <span class="settings-row-text">
+              <span class="settings-row-title" id="setting-dearrow-title">Clean titles &amp; thumbnails (DeArrow)</span>
+              <span class="settings-row-desc" id="setting-dearrow-desc">Swaps clickbait titles and thumbnails for community-made ones. Sends the IDs of the videos shown on screen, not only the ones you play, to sponsor.ajay.app and dearrow-thumb.ajay.app. Titles already fetched stay cached in this browser.</span>
+            </span>
+            <input type="checkbox" class="settings-switch" id="setting-dearrow" role="switch" aria-labelledby="setting-dearrow-title" aria-describedby="setting-dearrow-desc" />
+          </label>
+          <label class="settings-row" for="setting-returndislike">
+            <span class="settings-row-text">
+              <span class="settings-row-title" id="setting-returndislike-title">Show dislike counts (Return YouTube Dislike)</span>
+              <span class="settings-row-desc" id="setting-returndislike-desc">Shows estimated likes and dislikes next to the Like button on the watch page, from the community-run Return YouTube Dislike service. Sends the ID of the video you play to returnyoutubedislikeapi.com. The numbers are estimates, not YouTube's own.</span>
+            </span>
+            <input type="checkbox" class="settings-switch" id="setting-returndislike" role="switch" aria-labelledby="setting-returndislike-title" aria-describedby="setting-returndislike-desc" />
+          </label>
+        </div>
+
         <!-- Tab 1: Visualize Taste Vector -->
-        <div class="algo-tab-pane" id="pane-algo-visualize">
+        <div class="algo-tab-pane" id="pane-algo-visualize" hidden>
           <div class="algo-summary-stats" id="algo-summary-stats"></div>
           <div class="algo-section-title">Topic Affinities</div>
           <div class="algo-affinity-list" id="algo-affinity-list"></div>
@@ -849,7 +886,7 @@
         <dl class="keys">
           <dt><kbd>/</kbd></dt><dd>Focus search bar</dd>
           <dt><kbd>?</kbd></dt><dd>Open shortcuts modal</dd>
-          <dt><kbd>a</kbd></dt><dd>View &amp; tune My Algorithm</dd>
+          <dt><kbd>a</kbd></dt><dd>Open Settings (starts on Taste Breakdown)</dd>
           <dt><kbd>j</kbd> / <kbd>k</kbd></dt><dd>Next / previous video card</dd>
           <dt><kbd>Enter</kbd></dt><dd>Play selected video</dd>
           <dt><kbd>l</kbd></dt><dd>Like video</dd>
