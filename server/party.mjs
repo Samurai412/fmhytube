@@ -30,16 +30,21 @@ export function sendWs(socket, text) {
   }
 }
 
-export const PUSHER_CONFIG = {
-  appId: "2214523",
-  key: "26943621bd43b1a007c2",
-  secret: "1e4dbcd3edd3165d69b8",
-  cluster: "eu",
-};
+export function getPusherConfig(env = null) {
+  const src = env || (typeof process !== "undefined" ? process.env : {}) || {};
+  return {
+    appId: src.PUSHER_APP_ID || "",
+    key: src.PUSHER_KEY || "",
+    secret: src.PUSHER_SECRET || "",
+    cluster: src.PUSHER_CLUSTER || "eu",
+  };
+}
 
-export async function triggerPusherEvent(channel, eventName, eventData) {
+export const PUSHER_CONFIG = getPusherConfig();
+
+export async function triggerPusherEvent(channel, eventName, eventData, pusherConfig = null) {
   try {
-    const { appId, key, secret, cluster } = PUSHER_CONFIG;
+    const { appId, key, secret, cluster } = pusherConfig || getPusherConfig();
     if (!appId || !key || !secret) return false;
     const body = JSON.stringify({
       name: eventName,
@@ -72,9 +77,10 @@ export async function triggerPusherEvent(channel, eventName, eventData) {
 }
 
 export class PartyManager {
-  constructor(videoValidator, recommendationFetcher) {
+  constructor(videoValidator, recommendationFetcher, pusherConfig = null) {
     this.videoValidator = videoValidator || (async () => true);
     this.recommendationFetcher = recommendationFetcher || (async () => []);
+    this.pusherConfig = pusherConfig || getPusherConfig();
     this.rooms = new Map(); // roomId -> Room
     this.socketToRoom = new Map(); // socket -> { roomId, userId }
     this.startHeartbeat();
@@ -134,7 +140,7 @@ export class PartyManager {
     try {
       const eventObj = typeof message === "string" ? JSON.parse(message) : message;
       const eventName = eventObj.type || "party:event";
-      await triggerPusherEvent(`party-${room.roomId}`, eventName, eventObj);
+      await triggerPusherEvent(`party-${room.roomId}`, eventName, eventObj, this.pusherConfig);
     } catch (_) {}
   }
 
@@ -932,7 +938,7 @@ export async function processPartyEvent(partyManager, data) {
         room.hostUserId = nextUser.userId;
         nextUser.isHost = true;
         promotedName = nextUser.username;
-        await triggerPusherEvent(`party-${cleanRoomId}`, "party:promoted_to_host", { userId: nextUser.userId });
+        await triggerPusherEvent(`party-${cleanRoomId}`, "party:promoted_to_host", { userId: nextUser.userId }, partyManager.pusherConfig);
       }
     }
 

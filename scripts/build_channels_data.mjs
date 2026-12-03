@@ -63,5 +63,5 @@ const enriched = rows.map((r, idx) => {
 });
 
 fs.writeFileSync('d:/My Projects/heaLTUBE/data/channels.json', JSON.stringify(enriched, null, 2));
-fs.writeFileSync('d:/My Projects/heaLTUBE/data/channels.js', 'export default ' + JSON.stringify(enriched) + ';\nif (typeof window !== "undefined") window.SUNTUBE_CHANNELS = ' + JSON.stringify(enriched) + ';');
+fs.writeFileSync('d:/My Projects/heaLTUBE/data/channels.js', 'if (typeof window !== "undefined") window.SUNTUBE_CHANNELS = ' + JSON.stringify(enriched) + ';');
 console.log('Generated data/channels.json and data/channels.js successfully with addedOrder and dateAdded!');

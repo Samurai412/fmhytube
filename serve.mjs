@@ -7,7 +7,7 @@ import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import { getFeed, getCategories, getStats, getVideo, updateVideoMetadata, getRecommendationsForVideo, getDb } from "./server/db.mjs";
 import { computeQuality } from "./pipeline/rescore_quality.mjs";
-import { attachPartyServer, PartyManager, PUSHER_CONFIG, processPartyJoin, processPartyEvent } from "./server/party.mjs";
+import { attachPartyServer, PartyManager, getPusherConfig, processPartyJoin, processPartyEvent } from "./server/party.mjs";
 
 const execFileAsync = promisify(execFile);
 const ROOT = path.dirname(fileURLToPath(import.meta.url));
@@ -255,13 +255,14 @@ const server = http.createServer(async (req, res) => {
     }
 
     if (pathname === "/api/party/config") {
+      const pusher = getPusherConfig();
       res.writeHead(200, {
         "content-type": "application/json; charset=utf-8",
         "access-control-allow-origin": "*",
       });
       res.end(JSON.stringify({
-        key: PUSHER_CONFIG.key,
-        cluster: PUSHER_CONFIG.cluster,
+        key: pusher.key,
+        cluster: pusher.cluster,
       }));
       return;
     }
@@ -484,7 +485,12 @@ function resolveForumTagId(rawCategory) {
             ],
           };
 
-          const webhookUrl = process.env.DISCORD_WEBHOOK_URL || "https://discord.com/api/webhooks/1571846581559492638/MOczUE9Jtp540xV7JB6Z78JcEH0MxUQIS7dEHow6ZxRBRkzHhCFAsob47_VxP4UDp83j";
+          const webhookUrl = process.env.DISCORD_WEBHOOK_URL;
+          if (!webhookUrl) {
+            res.writeHead(503, { "content-type": "application/json", "access-control-allow-origin": "*" });
+            res.end(JSON.stringify({ error: "Channel suggestions are not configured." }));
+            return;
+          }
           const discordRes = await fetch(webhookUrl, {
             method: "POST",
             headers: { "Content-Type": "application/json" },
@@ -562,7 +568,12 @@ function resolveForumTagId(rawCategory) {
             ],
           };
 
-          const webhookUrl = process.env.DISCORD_REPORT_WEBHOOK_URL || "https://discord.com/api/webhooks/1576101521698066432/aXuOnPgC6zVh-csU31mGk4rvytztgrJJXcbJS9jcu_FJ0kCF2KDuZ_FDPzAgePxBvIKj";
+          const webhookUrl = process.env.DISCORD_REPORT_WEBHOOK_URL;
+          if (!webhookUrl) {
+            res.writeHead(503, { "content-type": "application/json", "access-control-allow-origin": "*" });
+            res.end(JSON.stringify({ error: "Moderation reports are not configured." }));
+            return;
+          }
           const discordRes = await fetch(webhookUrl, {
             method: "POST",
             headers: { "Content-Type": "application/json" },

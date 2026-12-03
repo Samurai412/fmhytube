@@ -4,11 +4,12 @@
  */
 
 import CHANNEL_AVATARS from "./data/channel_avatars.js";
-import CHANNELS from "./data/channels.js";
-import { PartyManager, PUSHER_CONFIG, processPartyJoin, processPartyEvent } from "./server/party.mjs";
+import { PartyManager, getPusherConfig, processPartyJoin, processPartyEvent } from "./server/party.mjs";
 
-const DISCORD_WEBHOOK_URL = "https://discord.com/api/webhooks/1571846581559492638/MOczUE9Jtp540xV7JB6Z78JcEH0MxUQIS7dEHow6ZxRBRkzHhCFAsob47_VxP4UDp83j";
-const DISCORD_REPORT_WEBHOOK_URL = "https://discord.com/api/webhooks/1576101521698066432/aXuOnPgC6zVh-csU31mGk4rvytztgrJJXcbJS9jcu_FJ0kCF2KDuZ_FDPzAgePxBvIKj";
+const FEED_COLS = "id, title, channel, channel_id, channel_handle, channel_avatar, published, views, duration, category, category_slug, category_icon, quality, thumb";
+const FEED_COLS_V = "v.id, v.title, v.channel, v.channel_id, v.channel_handle, v.channel_avatar, v.published, v.views, v.duration, v.category, v.category_slug, v.category_icon, v.quality, v.thumb";
+
+const readDb = (env) => (typeof env.DB?.withSession === "function" ? env.DB.withSession("first-unconstrained") : env.DB);
 
 const CATEGORY_MAP = {
   "coding-software-ai": ["coding-software-ai", "tech", "creator-tools"],
@@ -223,7 +224,7 @@ export default {
     // Edge Cache Match for API GET requests (zero Worker CPU & zero D1 reads on hits)
     // Feeds without search/channel rotate freely; search queries, channel feeds and static endpoints are cached at edge
     const isSearchFeed = pathname === "/api/feed" && (url.searchParams.has("q") || url.searchParams.has("channel"));
-    const isApiGet = request.method === "GET" && pathname.startsWith("/api/") && (pathname !== "/api/feed" || isSearchFeed);
+    const isApiGet = request.method === "GET" && pathname.startsWith("/api/") && pathname !== "/api/channels" && (pathname !== "/api/feed" || isSearchFeed);
     let cacheKey = null;
     if (isApiGet && typeof caches !== "undefined") {
       try {
@@ -240,18 +241,25 @@ export default {
       } catch {}
     }
 
-    // API: Channels Directory (Cached for 1 day)
+    // API: Channels Directory (Served from ASSETS JSON to keep Worker bundle small)
     if (pathname === "/api/channels") {
-      return jsonResponse(
-        {
-          channels: CHANNELS,
-          total: CHANNELS.length,
-        },
-        200,
-        86400,
-        ctx,
-        cacheKey
-      );
+      try {
+        const assetRes = await env.ASSETS.fetch(new Request(new URL("/data/channels.json", request.url)));
+        if (!assetRes.ok) {
+          return jsonResponse({ error: "Failed to load channels directory" }, 500);
+        }
+        const channels = await assetRes.json();
+        return jsonResponse(
+          {
+            channels,
+            total: Array.isArray(channels) ? channels.length : 0,
+          },
+          200,
+          300
+        );
+      } catch (err) {
+        return jsonResponse({ error: err.message }, 500);
+      }
     }
 
     // API: Categories (Cached for 1 day)
@@ -367,7 +375,10 @@ export default {
           ],
         };
 
-        const targetWebhook = env.DISCORD_WEBHOOK_URL || DISCORD_WEBHOOK_URL;
+        const targetWebhook = env.DISCORD_WEBHOOK_URL;
+        if (!targetWebhook) {
+          return jsonResponse({ error: "Channel suggestions are not configured." }, 503);
+        }
         const webhookRes = await fetch(targetWebhook, {
           method: "POST",
           headers: {
@@ -487,7 +498,10 @@ export default {
           ],
         };
 
-        const targetWebhook = env.DISCORD_REPORT_WEBHOOK_URL || DISCORD_REPORT_WEBHOOK_URL;
+        const targetWebhook = env.DISCORD_REPORT_WEBHOOK_URL;
+        if (!targetWebhook) {
+          return jsonResponse({ error: "Moderation reports are not configured." }, 503);
+        }
         const webhookRes = await fetch(targetWebhook, {
           method: "POST",
           headers: { "Content-Type": "application/json" },
@@ -527,7 +541,7 @@ export default {
       try {
         const id = url.searchParams.get("id");
         if (!id) return jsonResponse({ error: "Missing video id" }, 400);
-        const row = await env.DB.prepare("SELECT * FROM videos WHERE id = ?").bind(id).first();
+        const row = await readDb(env).prepare("SELECT * FROM videos WHERE id = ?").bind(id).first();
         if (!row) return jsonResponse({ error: "Video not found" }, 404);
         return jsonResponse(normalizeVideoRow(row), 200, 3600, ctx, cacheKey);
       } catch (err) {
@@ -535,14 +549,12 @@ export default {
       }
     }
 
-const globalMemoryRooms = new Map();
-
-function createPartyManager(env, origin = "https://fmhytube.suntown.town") {
+function createPartyManager(env) {
   const manager = new PartyManager(
     async (videoId) => {
       if (!videoId) return false;
       try {
-        const row = await env.DB.prepare("SELECT id FROM videos WHERE id = ?").bind(videoId).first();
+        const row = await readDb(env).prepare("SELECT id FROM videos WHERE id = ?").bind(videoId).first();
         return Boolean(row);
       } catch {
         return false;
@@ -551,86 +563,65 @@ function createPartyManager(env, origin = "https://fmhytube.suntown.town") {
     async (videoId, historyIds) => {
       if (!videoId) return [];
       try {
+        const db = readDb(env);
         let cat = "";
         if (videoId) {
-          const v = await env.DB.prepare("SELECT category_slug FROM videos WHERE id = ?").bind(videoId).first();
+          const v = await db.prepare("SELECT category_slug FROM videos WHERE id = ?").bind(videoId).first();
           if (v) cat = v.category_slug;
         }
         const cleanEx = (historyIds || []).filter(Boolean);
         const exClause = cleanEx.length > 0 ? `AND id NOT IN (${cleanEx.map(() => "?").join(",")})` : "";
         if (cat && videoId) {
           const sql = `SELECT id, title, channel, channel_avatar, duration, thumb, category, category_slug FROM videos WHERE category_slug = ? AND id != ? ${exClause} ORDER BY quality DESC LIMIT 24`;
-          const { results } = await env.DB.prepare(sql).bind(cat, videoId, ...cleanEx).all();
+          const { results } = await db.prepare(sql).bind(cat, videoId, ...cleanEx).all();
           if (results && results.length >= 4) return results;
         }
         const fallbackSql = `SELECT id, title, channel, channel_avatar, duration, thumb, category, category_slug FROM videos WHERE 1=1 ${exClause} ORDER BY quality DESC LIMIT 24`;
-        const stmt = env.DB.prepare(fallbackSql);
+        const stmt = db.prepare(fallbackSql);
         const { results } = cleanEx.length > 0 ? await stmt.bind(...cleanEx).all() : await stmt.all();
         return results || [];
       } catch (err) {
         console.error("fetchRecommendations D1 error:", err);
         return [];
       }
-    }
+    },
+    getPusherConfig(env)
   );
 
-  // Link in-memory rooms across requests on this isolate
-  manager.rooms = globalMemoryRooms;
-
   manager.loadRoomFromDb = async (roomId) => {
-    if (!roomId) return null;
+    if (!roomId || !env.DB) return null;
     const cleanId = roomId.toLowerCase().trim();
-    if (globalMemoryRooms.has(cleanId)) return globalMemoryRooms.get(cleanId);
+    const cached = manager.rooms.get(cleanId);
+    if (cached) return cached;
 
-    // 1. Try Cloudflare Edge Cache (works across all worker isolates/colos)
     try {
-      const cacheReq = new Request(`${origin}/__party_room_cache/${cleanId}`);
-      const cached = await caches.default.match(cacheReq);
-      if (cached) {
-        const data = await cached.json();
+      const row = await env.DB.prepare("SELECT * FROM party_rooms WHERE room_id = ?").bind(cleanId).first();
+      if (row) {
+        const extra = JSON.parse(row.state_json || "{}");
         const participants = new Map();
-        (data.participants || []).forEach((p) => participants.set(p.userId, p));
+        (extra.participants || []).forEach((p) => participants.set(p.userId, p));
         const roomObj = {
-          ...data,
-          participants,
+          roomId: row.room_id,
+          hostUserId: row.host_user_id,
           hostSocket: null,
+          currentVideoId: row.current_video_id || null,
+          isPlaying: Boolean(row.is_playing),
+          lastKnownTime: row.last_known_time || 0,
+          lastUpdatedAt: row.last_updated_at || Date.now(),
+          participants,
+          queue: extra.queue || [],
+          history: extra.history || (row.current_video_id ? [row.current_video_id] : []),
+          recommendations: extra.recommendations || [],
+          votes: extra.votes || {},
+          category: extra.category || "",
+          roomBoosts: extra.roomBoosts || {},
+          createdAt: row.updated_at || Date.now(),
         };
-        globalMemoryRooms.set(cleanId, roomObj);
+        manager.rooms.set(cleanId, roomObj);
         return roomObj;
       }
-    } catch (_) {}
-
-    // 2. Try D1 if quota allows
-    if (env.DB) {
-      try {
-        const row = await env.DB.prepare("SELECT * FROM party_rooms WHERE room_id = ?").bind(cleanId).first();
-        if (row) {
-          const extra = JSON.parse(row.state_json || "{}");
-          const participants = new Map();
-          (extra.participants || []).forEach((p) => participants.set(p.userId, p));
-          const roomObj = {
-            roomId: row.room_id,
-            hostUserId: row.host_user_id,
-            hostSocket: null,
-            currentVideoId: row.current_video_id || null,
-            isPlaying: Boolean(row.is_playing),
-            lastKnownTime: row.last_known_time || 0,
-            lastUpdatedAt: row.last_updated_at || Date.now(),
-            participants,
-            queue: extra.queue || [],
-            history: extra.history || (row.current_video_id ? [row.current_video_id] : []),
-            recommendations: extra.recommendations || [],
-            votes: extra.votes || {},
-            category: extra.category || "",
-            roomBoosts: extra.roomBoosts || {},
-            createdAt: row.updated_at || Date.now(),
-          };
-          globalMemoryRooms.set(cleanId, roomObj);
-          return roomObj;
-        }
-      } catch (err) {
-        console.error("D1 loadRoom error:", err);
-      }
+    } catch (err) {
+      console.error("D1 loadRoom error:", err);
     }
     return null;
   };
@@ -638,36 +629,8 @@ function createPartyManager(env, origin = "https://fmhytube.suntown.town") {
   manager.saveRoomToDb = async (room) => {
     if (!room || !room.roomId) return;
     const cleanId = room.roomId.toLowerCase().trim();
-    globalMemoryRooms.set(cleanId, room);
+    manager.rooms.set(cleanId, room);
 
-    // 1. Save to Cloudflare Edge Cache (survives worker restarts and D1 read limits)
-    try {
-      const cacheReq = new Request(`${origin}/__party_room_cache/${cleanId}`);
-      const serializable = {
-        roomId: room.roomId,
-        hostUserId: room.hostUserId,
-        currentVideoId: room.currentVideoId,
-        isPlaying: room.isPlaying,
-        lastKnownTime: room.lastKnownTime,
-        lastUpdatedAt: room.lastUpdatedAt,
-        participants: Array.from(room.participants.values()),
-        queue: room.queue || [],
-        history: room.history || [],
-        recommendations: room.recommendations || [],
-        votes: room.votes || {},
-        category: room.category || "",
-        roomBoosts: room.roomBoosts || {},
-      };
-      const cacheRes = new Response(JSON.stringify(serializable), {
-        headers: {
-          "Content-Type": "application/json",
-          "Cache-Control": "public, max-age=86400, s-maxage=86400",
-        },
-      });
-      await caches.default.put(cacheReq, cacheRes);
-    } catch (_) {}
-
-    // 2. Try D1 if quota allows
     if (env.DB) {
       try {
         const extra = JSON.stringify({
@@ -709,11 +672,7 @@ function createPartyManager(env, origin = "https://fmhytube.suntown.town") {
   manager.deleteRoomFromDb = async (roomId) => {
     if (!roomId) return;
     const cleanId = roomId.toLowerCase().trim();
-    globalMemoryRooms.delete(cleanId);
-    try {
-      const cacheReq = new Request(`${origin}/__party_room_cache/${cleanId}`);
-      await caches.default.delete(cacheReq);
-    } catch (_) {}
+    manager.rooms.delete(cleanId);
     if (env.DB) {
       try {
         await env.DB.prepare("DELETE FROM party_rooms WHERE room_id = ?").bind(cleanId).run();
@@ -731,7 +690,7 @@ function createPartyManager(env, origin = "https://fmhytube.suntown.town") {
       try {
         const id = (url.searchParams.get("id") || "").trim();
         if (!id) return jsonResponse({ valid: false, error: "Missing video id" }, 400);
-        const row = await env.DB.prepare("SELECT id FROM videos WHERE id = ?").bind(id).first();
+        const row = await readDb(env).prepare("SELECT id FROM videos WHERE id = ?").bind(id).first();
         return jsonResponse({ valid: Boolean(row), id }, 200);
       } catch (err) {
         return jsonResponse({ valid: false, error: err.message }, 500);
@@ -739,9 +698,10 @@ function createPartyManager(env, origin = "https://fmhytube.suntown.town") {
     }
 
     if (pathname === "/api/party/config") {
+      const pusher = getPusherConfig(env);
       return jsonResponse({
-        key: PUSHER_CONFIG.key,
-        cluster: PUSHER_CONFIG.cluster,
+        key: pusher.key,
+        cluster: pusher.cluster,
       }, 200);
     }
 
@@ -797,69 +757,52 @@ function createPartyManager(env, origin = "https://fmhytube.suntown.town") {
       }
 
       try {
+        const db = readDb(env);
         const area = url.searchParams.get("area") || "";
+        const canonicalArea = area ? (REVERSE_CATEGORY_MAP[area] || area) : "";
         const q = (url.searchParams.get("q") || "").trim();
         const channel = (url.searchParams.get("channel") || "").trim();
         const page = Math.max(1, parseInt(url.searchParams.get("page"), 10) || 1);
         const limit = Math.min(100, Math.max(1, parseInt(url.searchParams.get("limit"), 10) || 36));
         const offset = (page - 1) * limit;
 
-        const matchedSlugs = area ? (CATEGORY_MAP[area] || [area]) : [];
-
-        // Direct Channel Page Query via SQLite FTS5 Index (Zero whole-table scans, 0 row writes)
+        // Direct Channel Page Query via B-tree indexes (idx_v_channel_pub / idx_v_channel_name_pub)
         if (channel) {
-          const clean = channel.replace(/[^\p{L}\p{N}\s]/gu, " ").trim();
-          const ftsTokens = clean.split(/\s+/).filter(Boolean).map((w) => `"${w}"`).join(" ");
-          if (ftsTokens) {
-            try {
-              const ftsSql = `
-                SELECT v.* FROM videos_fts f
-                JOIN videos v ON f.id = v.id
-                WHERE videos_fts MATCH ?
-                ORDER BY v.published DESC
-                LIMIT ? OFFSET ?
-              `;
-              const { results: ftsRaw } = await env.DB.prepare(ftsSql)
-                .bind(`channel: ${ftsTokens}`, limit + 1, offset)
-                .all();
-              if (ftsRaw && ftsRaw.length > 0) {
-                const items = ftsRaw.map(normalizeVideoRow);
-                const hasMore = items.length > limit;
-                if (hasMore) items.pop();
-                return jsonResponse({ items, page, limit, hasMore }, 200, 3600, ctx, cacheKey);
-              }
-            } catch (err) {}
+          const isChannelId = /^UC[\w-]{20,}$/.test(channel);
+          const primarySql = isChannelId
+            ? `SELECT ${FEED_COLS} FROM videos WHERE channel_id = ? ORDER BY published DESC LIMIT ? OFFSET ?`
+            : `SELECT ${FEED_COLS} FROM videos WHERE channel = ? ORDER BY published DESC LIMIT ? OFFSET ?`;
+          const { results: primaryRaw } = await db.prepare(primarySql).bind(channel, limit + 1, offset).all();
+          if (primaryRaw && primaryRaw.length > 0) {
+            const items = primaryRaw.map(normalizeVideoRow);
+            const hasMore = items.length > limit;
+            if (hasMore) items.pop();
+            return jsonResponse({ items, page, limit, hasMore }, 200, 3600, ctx, cacheKey);
           }
 
-          // Fallback exact channel / channel_id match
-          try {
-            const fallbackSql = `
-              SELECT * FROM videos
-              WHERE channel = ? OR channel_id = ?
-              ORDER BY published DESC
-              LIMIT ? OFFSET ?
-            `;
-            const { results: raw } = await env.DB.prepare(fallbackSql)
-              .bind(channel, channel, limit + 1, offset)
-              .all();
-            if (raw && raw.length > 0) {
-              const items = raw.map(normalizeVideoRow);
+          if (!isChannelId) {
+            const idSql = `SELECT ${FEED_COLS} FROM videos WHERE channel_id = ? ORDER BY published DESC LIMIT ? OFFSET ?`;
+            const { results: idRaw } = await db.prepare(idSql).bind(channel, limit + 1, offset).all();
+            if (idRaw && idRaw.length > 0) {
+              const items = idRaw.map(normalizeVideoRow);
               const hasMore = items.length > limit;
               if (hasMore) items.pop();
               return jsonResponse({ items, page, limit, hasMore }, 200, 3600, ctx, cacheKey);
             }
-          } catch (err) {}
+          }
 
           return jsonResponse({ items: [], page, limit, hasMore: false }, 200, 300, ctx, cacheKey);
         }
 
         if (q) {
-          // Tokenize into search terms (e.g. "3blue1brown calculus")
-          const rawTerms = q.split(/\s+/).map((t) => t.trim()).filter(Boolean);
-          // Escape LIKE wildcards with '/' to prevent % / _ injection DoS
-          const terms = rawTerms.map((t) => t.replace(/([%_\/])/g, "/$1")).slice(0, 5);
+          const ftsTerms = q
+            .split(/\s+/)
+            .map((t) => t.replace(/[^\p{L}\p{N}]/gu, ""))
+            .filter(Boolean)
+            .slice(0, 5)
+            .map((t) => `${t}*`);
 
-          if (terms.length === 0) {
+          if (ftsTerms.length === 0) {
             return jsonResponse({ items: [], page: 1, limit, hasMore: false }, 200, 60, ctx, cacheKey);
           }
 
@@ -867,160 +810,62 @@ function createPartyManager(env, origin = "https://fmhytube.suntown.town") {
           const searchMinDur = parseInt(url.searchParams.get("min_dur"), 10);
           const searchMaxDur = parseInt(url.searchParams.get("max_dur"), 10);
 
-          let items = null;
-          let hasMore = false;
+          const ftsQueryStr = ftsTerms.join(" AND ");
+          const ftsParams = [ftsQueryStr];
+          let ftsWhere = "WHERE videos_fts MATCH ?";
 
-          // Priority 1: High-Speed SQLite FTS5 Index (~20-50 row reads instead of 185,000)
-          try {
-            const ftsTerms = rawTerms
-              .map((t) => t.replace(/[^\p{L}\p{N}]/gu, ""))
-              .filter(Boolean)
-              .map((t) => `${t}*`);
-
-            if (ftsTerms.length > 0) {
-              const ftsQueryStr = ftsTerms.join(" AND ");
-              const ftsParams = [ftsQueryStr];
-              let ftsWhere = "WHERE videos_fts MATCH ?";
-
-              if (matchedSlugs.length > 0) {
-                ftsWhere += ` AND v.category_slug IN (${matchedSlugs.map(() => "?").join(",")})`;
-                ftsParams.push(...matchedSlugs);
-              }
-              if (mutesSearchParam && !area) {
-                const mutesList = mutesSearchParam.split(",").map((s) => s.trim()).filter(Boolean);
-                const excludedSlugs = [];
-                for (const m of mutesList) {
-                  if (CATEGORY_MAP[m]) excludedSlugs.push(...CATEGORY_MAP[m]);
-                  else excludedSlugs.push(m);
-                }
-                if (excludedSlugs.length > 0) {
-                  ftsWhere += ` AND v.category_slug NOT IN (${excludedSlugs.map(() => "?").join(",")})`;
-                  ftsParams.push(...excludedSlugs);
-                }
-              }
-              if (!isNaN(searchMinDur) && searchMinDur > 0) {
-                ftsWhere += " AND v.duration >= ?";
-                ftsParams.push(searchMinDur);
-              }
-              if (!isNaN(searchMaxDur) && searchMaxDur > 0) {
-                ftsWhere += " AND v.duration <= ?";
-                ftsParams.push(searchMaxDur);
-              }
-
-              const ftsSql = `
-                SELECT v.* FROM videos_fts f
-                JOIN videos v ON f.id = v.id
-                ${ftsWhere}
-                ORDER BY f.rank ASC, v.quality DESC
-                LIMIT ? OFFSET ?
-              `;
-              ftsParams.push(limit + 1, offset);
-
-              const { results: ftsRaw } = await env.DB.prepare(ftsSql).bind(...ftsParams).all();
-              if (ftsRaw && ftsRaw.length > 0) {
-                items = ftsRaw.map(normalizeVideoRow);
-                hasMore = items.length > limit;
-                if (hasMore) items.pop();
-              }
+          if (canonicalArea) {
+            ftsWhere += " AND v.category_slug = ?";
+            ftsParams.push(canonicalArea);
+          }
+          if (mutesSearchParam && !canonicalArea) {
+            const mutesList = mutesSearchParam.split(",").map((s) => s.trim()).filter(Boolean);
+            const excludedSlugs = [...new Set(mutesList.map((m) => REVERSE_CATEGORY_MAP[m] || m))];
+            if (excludedSlugs.length > 0) {
+              ftsWhere += ` AND v.category_slug NOT IN (${excludedSlugs.map(() => "?").join(",")})`;
+              ftsParams.push(...excludedSlugs);
             }
-          } catch (ftsErr) {
-            // FTS5 table may be populating or not yet ready, fall back to LIKE search
+          }
+          if (!isNaN(searchMinDur) && searchMinDur > 0) {
+            ftsWhere += " AND v.duration >= ?";
+            ftsParams.push(searchMinDur);
+          }
+          if (!isNaN(searchMaxDur) && searchMaxDur > 0) {
+            ftsWhere += " AND v.duration <= ?";
+            ftsParams.push(searchMaxDur);
           }
 
-          // Priority 2: Fallback LIKE search if FTS returned no rows or errored
-          if (items === null) {
-            // Build multi-token AND condition
-            const termClauses = [];
-            const queryParams = [];
+          const ftsSql = `
+            SELECT ${FEED_COLS_V} FROM videos_fts f
+            JOIN videos v ON f.rowid = v.rowid
+            ${ftsWhere}
+            ORDER BY f.rank ASC, v.quality DESC
+            LIMIT ? OFFSET ?
+          `;
+          ftsParams.push(limit + 1, offset);
 
-            for (const term of terms) {
-              const wildcard = `%${term}%`;
-              termClauses.push("(title LIKE ? ESCAPE '/' OR channel LIKE ? ESCAPE '/')");
-              queryParams.push(wildcard, wildcard);
-            }
-
-            let whereSql = `WHERE ${termClauses.join(" AND ")}`;
-            if (matchedSlugs.length > 0) {
-              whereSql += ` AND category_slug IN (${matchedSlugs.map(() => "?").join(",")})`;
-              queryParams.push(...matchedSlugs);
-            }
-
-            if (mutesSearchParam && !area) {
-              const mutesList = mutesSearchParam.split(",").map((s) => s.trim()).filter(Boolean);
-              const excludedSlugs = [];
-              for (const m of mutesList) {
-                if (CATEGORY_MAP[m]) excludedSlugs.push(...CATEGORY_MAP[m]);
-                else excludedSlugs.push(m);
-              }
-              if (excludedSlugs.length > 0) {
-                whereSql += ` AND category_slug NOT IN (${excludedSlugs.map(() => "?").join(",")})`;
-                queryParams.push(...excludedSlugs);
-              }
-            }
-
-            if (!isNaN(searchMinDur) && searchMinDur > 0) {
-              whereSql += " AND duration >= ?";
-              queryParams.push(searchMinDur);
-            }
-            if (!isNaN(searchMaxDur) && searchMaxDur > 0) {
-              whereSql += " AND duration <= ?";
-              queryParams.push(searchMaxDur);
-            }
-
-            // Relevance scoring:
-            // Title exact prefix (+100) or contains (+60)
-            // Channel exact prefix (+80) or contains (+50)
-            // Global video quality as tiebreaker
-            const cleanFullQ = terms.join(" ");
-            const fullPrefix = `${cleanFullQ}%`;
-            const fullContains = `%${cleanFullQ}%`;
-
-            const sql = `
-              SELECT * FROM videos
-              ${whereSql}
-              ORDER BY (
-                (CASE WHEN title LIKE ? ESCAPE '/' THEN 100
-                      WHEN title LIKE ? ESCAPE '/' THEN 60
-                      ELSE 0 END) +
-                (CASE WHEN channel LIKE ? ESCAPE '/' THEN 80
-                      WHEN channel LIKE ? ESCAPE '/' THEN 50
-                      ELSE 0 END) +
-                quality
-              ) DESC
-              LIMIT ? OFFSET ?
-            `;
-
-            queryParams.push(fullPrefix, fullContains, fullPrefix, fullContains, limit + 1, offset);
-
-            const { results: rawItems } = await env.DB.prepare(sql).bind(...queryParams).all();
-            items = (rawItems || []).map(normalizeVideoRow);
-            hasMore = items.length > limit;
-            if (hasMore) items.pop();
-          }
+          const { results: ftsRaw } = await db.prepare(ftsSql).bind(...ftsParams).all();
+          const items = (ftsRaw || []).map(normalizeVideoRow);
+          const hasMore = items.length > limit;
+          if (hasMore) items.pop();
 
           return jsonResponse({
-            items: items || [],
+            items,
             page,
             limit,
             hasMore,
           }, 200, 86400, ctx, cacheKey);
         }
 
-        // Home Discovery Feed (Category-diverse round-robin using composite index idx_v_cat_qual)
-        // High efficiency: Reads exactly 36 rows total (18 categories x 2 videos) from index.
-        // Costs only 36 rows read out of Cloudflare D1's 5,000,000 daily free limit (0.0007% per request).
-        if (!area) {
+        // Home Discovery Feed (Category-diverse round-robin using covering index idx_v_cat_qual_dur_id)
+        if (!canonicalArea) {
           const seed = parseInt(url.searchParams.get("seed") || "0", 10) || 0;
           const seenParam = url.searchParams.get("seen");
           const seenIds = seenParam ? seenParam.split(",").map((s) => s.trim()).filter(Boolean).slice(0, 30) : [];
 
           const mutesParam = url.searchParams.get("mutes");
           const mutesList = mutesParam ? mutesParam.split(",").map((s) => s.trim()).filter(Boolean) : [];
-          const excludedSlugs = new Set();
-          for (const m of mutesList) {
-            if (CATEGORY_MAP[m]) CATEGORY_MAP[m].forEach((x) => excludedSlugs.add(x));
-            else excludedSlugs.add(m);
-          }
+          const excludedSlugs = new Set(mutesList.map((m) => REVERSE_CATEGORY_MAP[m] || m));
 
           const minDur = parseInt(url.searchParams.get("min_dur"), 10);
           const maxDur = parseInt(url.searchParams.get("max_dur"), 10);
@@ -1037,7 +882,7 @@ function createPartyManager(env, origin = "https://fmhytube.suntown.town") {
           const catOffset = (page - 1) * perCat + (seed % 6);
 
           const statements = homeCats.map((c) => {
-            let catSql = `SELECT * FROM videos WHERE category_slug = ?`;
+            let catSql = `SELECT ${FEED_COLS} FROM videos WHERE category_slug = ?`;
             const catParams = [c.slug];
             if (seenIds.length > 0) {
               catSql += ` AND id NOT IN (${seenIds.map(() => "?").join(",")})`;
@@ -1053,10 +898,10 @@ function createPartyManager(env, origin = "https://fmhytube.suntown.town") {
             }
             catSql += ` ORDER BY quality DESC LIMIT ? OFFSET ?`;
             catParams.push(perCat, catOffset);
-            return env.DB.prepare(catSql).bind(...catParams);
+            return db.prepare(catSql).bind(...catParams);
           });
 
-          const batchResults = await env.DB.batch(statements);
+          const batchResults = await db.batch(statements);
           const items = [];
           for (const res of batchResults) {
             for (const row of res.results || []) {
@@ -1073,16 +918,11 @@ function createPartyManager(env, origin = "https://fmhytube.suntown.town") {
           }, 200, 0);
         }
 
-        // Category Filtered Feed
+        // Category Filtered Feed (Single canonical slug equality using idx_v_cat_qual_dur_id)
         const fetchLimit = Math.min(100, limit * 2);
 
-        const whereClauses = [];
-        const params = [];
-
-        if (matchedSlugs.length > 0) {
-          whereClauses.push(`category_slug IN (${matchedSlugs.map(() => "?").join(",")})`);
-          params.push(...matchedSlugs);
-        }
+        const whereClauses = ["category_slug = ?"];
+        const params = [canonicalArea];
 
         const seenParam = url.searchParams.get("seen");
         if (seenParam) {
@@ -1104,17 +944,17 @@ function createPartyManager(env, origin = "https://fmhytube.suntown.town") {
           params.push(maxDur);
         }
 
-        const whereSql = whereClauses.length ? `WHERE ${whereClauses.join(" AND ")}` : "";
+        const whereSql = `WHERE ${whereClauses.join(" AND ")}`;
         params.push(fetchLimit, offset);
 
         const sql = `
-          SELECT * FROM videos
+          SELECT ${FEED_COLS} FROM videos
           ${whereSql}
           ORDER BY quality DESC
           LIMIT ? OFFSET ?
         `;
 
-        const { results: rawItems } = await env.DB.prepare(sql).bind(...params).all();
+        const { results: rawItems } = await db.prepare(sql).bind(...params).all();
         const maxPerChannel = 6;
         const chCounts = new Map();
         const items = [];
@@ -1198,6 +1038,19 @@ function createPartyManager(env, origin = "https://fmhytube.suntown.town") {
       videoId = (url.searchParams.get("v") || "").trim();
     }
 
+    const isValidVideoPage = Boolean(videoId && /^[a-zA-Z0-9_-]{11}$/.test(videoId));
+    let htmlCacheKey = null;
+    if (isValidVideoPage && request.method === "GET" && typeof caches !== "undefined") {
+      try {
+        htmlCacheKey = new Request(`${url.origin}/v/${videoId}`, {
+          method: "GET",
+          headers: { accept: "text/html" },
+        });
+        const cachedHtml = await caches.default.match(htmlCacheKey);
+        if (cachedHtml) return cachedHtml;
+      } catch {}
+    }
+
     let pageTitle = isFmhy ? "fmhytube — Curated Video Directory" : "suntube — Curated Video Directory";
     let metaDesc = isFmhy
       ? "An ad-free, distraction-free directory of long-form video essays, documentaries, and deep dives across curated creators."
@@ -1207,9 +1060,9 @@ function createPartyManager(env, origin = "https://fmhytube.suntown.town") {
     let twitterCard = "summary";
     let canonicalUrl = `${url.origin}${pathname}`;
 
-    if (videoId && /^[a-zA-Z0-9_-]{11}$/.test(videoId)) {
+    if (isValidVideoPage) {
       try {
-        const vRow = await env.DB.prepare("SELECT title, channel, description, thumb FROM videos WHERE id = ?").bind(videoId).first();
+        const vRow = await readDb(env).prepare("SELECT title, channel, description, thumb FROM videos WHERE id = ?").bind(videoId).first();
         if (vRow) {
           pageTitle = `${vRow.title} — ${brandName}`;
           const cleanDesc = (vRow.description || "").replace(/[\r\n\t]+/g, " ").trim();
@@ -1264,8 +1117,13 @@ function createPartyManager(env, origin = "https://fmhytube.suntown.town") {
     const transformedRes = rewriter.transform(indexRes);
     const resp = new Response(transformedRes.body, transformedRes);
     resp.headers.set("Referrer-Policy", "strict-origin-when-cross-origin");
-    if (videoId) {
+    if (isValidVideoPage) {
       resp.headers.set("cache-control", "public, max-age=3600, s-maxage=86400");
+      if (htmlCacheKey && resp.status === 200 && typeof caches !== "undefined") {
+        try {
+          ctx.waitUntil(caches.default.put(htmlCacheKey, resp.clone()));
+        } catch {}
+      }
     }
     return resp;
   },
