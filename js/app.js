@@ -892,7 +892,8 @@
       const res = await fetch(`/api/feed?channel=${encodeURIComponent(channelName)}&page=${page}&limit=36`);
       if (!res.ok) throw new Error("Failed to load channel videos");
       const data = await res.json();
-      const items = data.items || [];
+      const dismissedSet = new Set(state.dismissed || []);
+      const items = (data.items || []).filter((v) => v && !dismissedSet.has(v.id));
       channelFeedHasMore = Boolean(data.hasMore);
 
       if (page === 1) {
@@ -3962,7 +3963,8 @@ ${content}
         .then((r) => r.json())
         .then((data) => {
           if (data && Array.isArray(data.items) && data.items.length > 0) {
-            const fresh = data.items.filter((x) => x.id !== currentId);
+            const dismissedSet = new Set(state.dismissed || []);
+            const fresh = data.items.filter((x) => x && x.id !== currentId && !dismissedSet.has(x.id));
             if (fresh.length > 0) renderItems(fresh);
           }
         })
@@ -4396,10 +4398,10 @@ ${content}
     if (!state.dismissed.includes(id)) {
       state.dismissed.push(id);
       saveState();
-      showToast("Video hidden");
-      const cardEl = document.querySelector(`.video-card[data-id="${id}"]`);
-      if (cardEl) cardEl.remove();
     }
+    showToast("Video hidden");
+    const safeId = typeof CSS !== "undefined" && typeof CSS.escape === "function" ? CSS.escape(id) : id;
+    document.querySelectorAll(`.video-card[data-id="${safeId}"]`).forEach((el) => el.remove());
   }
 
   function updateUIButtons() {
@@ -6022,8 +6024,10 @@ ${content}
     }
 
     async function fetchApiFeed(isNext = false) {
-      const allSeen = Object.keys(state.seen || {});
-      const seenIds = allSeen.slice(-40).join(",");
+      const currentDismissed = new Set(state.dismissed || []);
+      const recentDismissed = (state.dismissed || []).slice(-30).reverse();
+      const allSeen = Object.keys(state.seen || {}).slice(-30).reverse();
+      const seenIds = Array.from(new Set([...recentDismissed, ...allSeen])).slice(0, 30).join(",");
       const algo = state.algorithm || {};
       const mutedSlugs = Object.keys(algo.mutes || {}).filter((k) => algo.mutes[k]);
       let url = `/api/feed?page=${feedPage}&limit=36`;
@@ -6057,6 +6061,7 @@ ${content}
         if (!res.ok) throw new Error("API not available");
         const data = await res.json();
         if (!data || !Array.isArray(data.items) || data.fallback) throw new Error("API fallback");
+        data.items = data.items.filter((v) => v && !currentDismissed.has(v.id));
         if (currentCategory && data.items.length < 12) {
           // If server category query returned fewer than 12 items, fall back to rich client catalog
           throw new Error("Category fallback to local engine");
