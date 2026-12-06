@@ -197,7 +197,7 @@ export function getCategories() {
   }));
 }
 
-export function getFeed({ area = '', q = '', channel = '', page = 1, limit = 36, seen = [] } = {}) {
+export function getFeed({ area = '', q = '', channel = '', page = 1, limit = 36, seen = [], mutes = [], boosts = [], diversity = 0.35, depth = 0.5, minDur = NaN, maxDur = NaN } = {}) {
   const db = getDb();
   const offset = (Math.max(1, page) - 1) * limit;
 
@@ -267,6 +267,26 @@ export function getFeed({ area = '', q = '', channel = '', page = 1, limit = 36,
   if (area) {
     whereClauses.push('category_slug = ?');
     params.push(area);
+  } else if (mutes && mutes.length > 0) {
+    const safeMutes = mutes.slice(0, 30);
+    whereClauses.push(`category_slug NOT IN (${safeMutes.map(() => '?').join(',')})`);
+    params.push(...safeMutes);
+  }
+
+  const effectiveMinDur = (!isNaN(minDur) && minDur > 0)
+    ? minDur
+    : (depth >= 0.7 ? Math.round(1500 + (depth - 0.7) * 4000) : NaN);
+  const effectiveMaxDur = (!isNaN(maxDur) && maxDur > 0)
+    ? maxDur
+    : (depth <= 0.3 ? Math.round(1800 - (0.3 - depth) * 2000) : NaN);
+
+  if (!isNaN(effectiveMinDur) && effectiveMinDur > 0) {
+    whereClauses.push('duration >= ?');
+    params.push(effectiveMinDur);
+  }
+  if (!isNaN(effectiveMaxDur) && effectiveMaxDur > 0) {
+    whereClauses.push('duration <= ?');
+    params.push(effectiveMaxDur);
   }
 
   if (seen && seen.length > 0) {
@@ -277,7 +297,17 @@ export function getFeed({ area = '', q = '', channel = '', page = 1, limit = 36,
 
   const whereSql = whereClauses.length ? `WHERE ${whereClauses.join(' AND ')}` : '';
 
-  params.push(maxPerChannel, limit, offset);
+  const safeBoosts = (!area && boosts && boosts.length > 0) ? boosts.slice(0, 12) : [];
+  const safeDiv = Number.isFinite(diversity) ? Math.min(0.7, Math.max(0.1, diversity)) : 0.35;
+  const boostFactor = safeBoosts.length > 0 ? (1.0 + (0.8 - safeDiv) * 0.6) : 1.0;
+  let orderExpr = '(quality * 0.65 + ((ABS(RANDOM()) % 1000) / 1000.0 * 0.35))';
+  params.push(maxPerChannel);
+  if (safeBoosts.length > 0) {
+    orderExpr = `(CASE WHEN category_slug IN (${safeBoosts.map(() => '?').join(',')}) THEN ${boostFactor.toFixed(3)} ELSE 1.0 END) * ${orderExpr}`;
+    params.push(...safeBoosts);
+  }
+
+  params.push(limit, offset);
 
   const sql = `
     WITH ranked_videos AS (
@@ -291,7 +321,7 @@ export function getFeed({ area = '', q = '', channel = '', page = 1, limit = 36,
     )
     SELECT * FROM ranked_videos
     WHERE ch_rank <= ?
-    ORDER BY (quality * 0.65 + ((ABS(RANDOM()) % 1000) / 1000.0 * 0.35)) DESC
+    ORDER BY ${orderExpr} DESC
     LIMIT ? OFFSET ?
   `;
 

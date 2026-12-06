@@ -324,9 +324,19 @@ const server = http.createServer(async (req, res) => {
         const page = parseInt(urlObj.searchParams.get("page") || "1", 10);
         const limit = parseInt(urlObj.searchParams.get("limit") || "36", 10);
         const seenParam = urlObj.searchParams.get("seen") || "";
-        const seen = seenParam ? seenParam.split(",") : [];
+        const seen = seenParam ? seenParam.split(",").map((s) => s.trim()).filter(Boolean) : [];
+        const mutesParam = urlObj.searchParams.get("mutes") || "";
+        const mutes = mutesParam ? mutesParam.split(",").map((s) => s.trim()).filter(Boolean) : [];
+        const boostsParam = urlObj.searchParams.get("boosts") || "";
+        const boosts = boostsParam ? boostsParam.split(",").map((s) => s.trim()).filter(Boolean) : [];
+        const rawDiversity = parseFloat(urlObj.searchParams.get("diversity"));
+        const diversity = Number.isFinite(rawDiversity) ? rawDiversity : 0.35;
+        const rawDepth = parseFloat(urlObj.searchParams.get("depth"));
+        const depth = Number.isFinite(rawDepth) ? rawDepth : 0.5;
+        const minDur = parseInt(urlObj.searchParams.get("min_dur"), 10);
+        const maxDur = parseInt(urlObj.searchParams.get("max_dur"), 10);
 
-        const result = getFeed({ area, q, channel, page, limit, seen });
+        const result = getFeed({ area, q, channel, page, limit, seen, mutes, boosts, diversity, depth, minDur, maxDur });
         res.writeHead(200, {
           "content-type": "application/json; charset=utf-8",
           "access-control-allow-origin": "*",

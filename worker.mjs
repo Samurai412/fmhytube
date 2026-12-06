@@ -113,6 +113,23 @@ for (const [canonical, aliases] of Object.entries(CATEGORY_MAP)) {
   }
 }
 
+function cleanMojibake(str) {
+  const s = String(str == null ? "" : str);
+  if (!s.includes("\uFFFD")) return s;
+  return s
+    .replace(/ \uFFFD /g, " — ")
+    .replace(/([a-zA-Z])\uFFFD([stmd]|ve|re|ll)\b/gi, "$1'$2")
+    .replace(/(^|[\s(\[])\uFFFD([^\uFFFD]+?)\uFFFD(?=$|[\s.,!?;:)\]])/g, '$1"$2"')
+    .replace(/([a-zA-Z]s)\uFFFD(?=$|[\s.,!?;:)\]])/gi, "$1'")
+    .replace(/(\d)\uFFFD(\d)/g, "$1–$2")
+    .replace(/(^|\s)\uFFFD(\d{2}s?\b)/g, "$1'$2")
+    .replace(/([a-z])\uFFFD([A-Z])/g, "$1… $2")
+    .replace(/--\uFFFD/g, "-- ")
+    .replace(/([a-zA-Z0-9])\uFFFD(?=\s)/g, "$1…")
+    .replace(/\uFFFD+$/g, "…")
+    .replace(/\uFFFD{2,}/g, " ");
+}
+
 function normalizeVideoRow(v) {
   if (!v) return v;
   let slug = v.category_slug || v.categorySlug || "";
@@ -136,6 +153,8 @@ function normalizeVideoRow(v) {
 
   return {
     ...v,
+    title: v.title ? cleanMojibake(v.title) : v.title,
+    description: v.description ? cleanMojibake(v.description) : v.description,
     category: cat,
     category_slug: slug,
     categorySlug: slug,
@@ -869,6 +888,21 @@ function createPartyManager(env) {
 
           const minDur = parseInt(url.searchParams.get("min_dur"), 10);
           const maxDur = parseInt(url.searchParams.get("max_dur"), 10);
+          const rawDepth = parseFloat(url.searchParams.get("depth"));
+          const depth = Number.isFinite(rawDepth) ? Math.min(1.0, Math.max(0.0, rawDepth)) : 0.5;
+          const effectiveMinDur = (!isNaN(minDur) && minDur > 0)
+            ? minDur
+            : (depth >= 0.7 ? Math.round(1500 + (depth - 0.7) * 4000) : NaN);
+          const effectiveMaxDur = (!isNaN(maxDur) && maxDur > 0)
+            ? maxDur
+            : (depth <= 0.3 ? Math.round(1800 - (0.3 - depth) * 2000) : NaN);
+
+          const boostsParam = url.searchParams.get("boosts");
+          const boostsList = boostsParam ? boostsParam.split(",").map((s) => s.trim()).filter(Boolean) : [];
+          const boostedSet = new Set(boostsList.map((b) => REVERSE_CATEGORY_MAP[b] || b).filter((b) => !excludedSlugs.has(b)));
+
+          const rawDiversity = parseFloat(url.searchParams.get("diversity"));
+          const diversity = Number.isFinite(rawDiversity) ? Math.min(0.7, Math.max(0.1, rawDiversity)) : 0.35;
 
           // Rotate category selection deterministically by seed
           const eligibleCats = CANONICAL_CATEGORIES.filter((c) => !excludedSlugs.has(c.slug));
@@ -877,24 +911,43 @@ function createPartyManager(env) {
             eligibleCats.push(...eligibleCats.splice(0, rot));
           }
 
-          const homeCats = eligibleCats.slice(0, 18);
-          const perCat = 2;
-          const catOffset = (page - 1) * perCat + (seed % 6);
+          const preferredCats = eligibleCats.filter((c) => boostedSet.has(c.slug));
+          const otherCats = eligibleCats.filter((c) => !boostedSet.has(c.slug));
+          const allocations = [];
+          if (preferredCats.length > 0) {
+            const perPreferred = diversity <= 0.25 ? 5 : diversity <= 0.5 ? 4 : 3;
+            const pickedPreferred = preferredCats.slice(0, 6);
+            let usedSlots = 0;
+            for (const c of pickedPreferred) {
+              allocations.push({ cat: c, count: perPreferred });
+              usedSlots += perPreferred;
+            }
+            const remainingSlots = Math.max(0, 36 - usedSlots);
+            const otherLimit = Math.min(otherCats.length, Math.max(0, 18 - pickedPreferred.length), Math.ceil(remainingSlots / 2));
+            for (let i = 0; i < otherLimit; i++) {
+              allocations.push({ cat: otherCats[i], count: 2 });
+            }
+          } else {
+            for (const c of eligibleCats.slice(0, 18)) {
+              allocations.push({ cat: c, count: 2 });
+            }
+          }
 
-          const statements = homeCats.map((c) => {
+          const statements = allocations.map(({ cat: c, count: perCat }) => {
+            const catOffset = (page - 1) * perCat + (seed % 6);
             let catSql = `SELECT ${FEED_COLS} FROM videos WHERE category_slug = ?`;
             const catParams = [c.slug];
             if (seenIds.length > 0) {
               catSql += ` AND id NOT IN (${seenIds.map(() => "?").join(",")})`;
               catParams.push(...seenIds);
             }
-            if (!isNaN(minDur) && minDur > 0) {
+            if (!isNaN(effectiveMinDur) && effectiveMinDur > 0) {
               catSql += ` AND duration >= ?`;
-              catParams.push(minDur);
+              catParams.push(effectiveMinDur);
             }
-            if (!isNaN(maxDur) && maxDur > 0) {
+            if (!isNaN(effectiveMaxDur) && effectiveMaxDur > 0) {
               catSql += ` AND duration <= ?`;
-              catParams.push(maxDur);
+              catParams.push(effectiveMaxDur);
             }
             catSql += ` ORDER BY quality DESC LIMIT ? OFFSET ?`;
             catParams.push(perCat, catOffset);
@@ -935,13 +988,21 @@ function createPartyManager(env) {
 
         const minDur = parseInt(url.searchParams.get("min_dur"), 10);
         const maxDur = parseInt(url.searchParams.get("max_dur"), 10);
-        if (!isNaN(minDur) && minDur > 0) {
+        const rawDepth = parseFloat(url.searchParams.get("depth"));
+        const depth = Number.isFinite(rawDepth) ? Math.min(1.0, Math.max(0.0, rawDepth)) : 0.5;
+        const effectiveMinDur = (!isNaN(minDur) && minDur > 0)
+          ? minDur
+          : (depth >= 0.7 ? Math.round(1500 + (depth - 0.7) * 4000) : NaN);
+        const effectiveMaxDur = (!isNaN(maxDur) && maxDur > 0)
+          ? maxDur
+          : (depth <= 0.3 ? Math.round(1800 - (0.3 - depth) * 2000) : NaN);
+        if (!isNaN(effectiveMinDur) && effectiveMinDur > 0) {
           whereClauses.push("duration >= ?");
-          params.push(minDur);
+          params.push(effectiveMinDur);
         }
-        if (!isNaN(maxDur) && maxDur > 0) {
+        if (!isNaN(effectiveMaxDur) && effectiveMaxDur > 0) {
           whereClauses.push("duration <= ?");
-          params.push(maxDur);
+          params.push(effectiveMaxDur);
         }
 
         const whereSql = `WHERE ${whereClauses.join(" AND ")}`;
@@ -1064,8 +1125,9 @@ function createPartyManager(env) {
       try {
         const vRow = await readDb(env).prepare("SELECT title, channel, description, thumb FROM videos WHERE id = ?").bind(videoId).first();
         if (vRow) {
-          pageTitle = `${vRow.title} — ${brandName}`;
-          const cleanDesc = (vRow.description || "").replace(/[\r\n\t]+/g, " ").trim();
+          const cleanTitle = cleanMojibake(vRow.title);
+          pageTitle = `${cleanTitle} — ${brandName}`;
+          const cleanDesc = cleanMojibake(vRow.description || "").replace(/[\r\n\t]+/g, " ").trim();
           metaDesc = `${vRow.channel} • ${cleanDesc.length > 200 ? cleanDesc.slice(0, 197) + "..." : cleanDesc || `Watch on ${brandName}.`}`;
           metaImg = vRow.thumb || metaImg;
           ogType = "video.other";

@@ -122,6 +122,7 @@
       later: true,
     },
     laterCache: {},
+    signalMeta: {},
     algorithm: {
       diversity: 0.35,
       depth: 0.5,
@@ -132,35 +133,43 @@
     settings: { ...DEFAULT_SETTINGS },
   });
 
+  function normalizeState(parsed) {
+    if (!parsed || typeof parsed !== "object") return blankState();
+    const st = Object.assign(blankState(), parsed);
+    st.likes = Array.isArray(st.likes) ? st.likes.filter(Boolean) : [];
+    st.later = Array.isArray(st.later) ? st.later.filter(Boolean) : [];
+    st.history = Array.isArray(st.history) ? st.history.filter(Boolean) : [];
+    st.dismissed = Array.isArray(st.dismissed) ? st.dismissed.filter(Boolean) : [];
+    st.seen = st.seen && typeof st.seen === "object" ? st.seen : {};
+    st.notes = st.notes && typeof st.notes === "object" ? st.notes : {};
+    st.progress = st.progress && typeof st.progress === "object" ? st.progress : {};
+    st.theme = st.theme === "light" ? "light" : "dark";
+    st.collapsedShelves = Object.assign({
+      continue: false,
+      later: true,
+    }, st.collapsedShelves || {});
+    st.laterCache = st.laterCache && typeof st.laterCache === "object" ? st.laterCache : {};
+    st.signalMeta = st.signalMeta && typeof st.signalMeta === "object" ? st.signalMeta : {};
+    st.algorithm = Object.assign({
+      diversity: 0.35,
+      depth: 0.5,
+      discovery: 0.4,
+      boosts: {},
+      mutes: {},
+    }, st.algorithm || {});
+    const savedSettings = st.settings && typeof st.settings === "object" ? st.settings : {};
+    st.settings = { ...DEFAULT_SETTINGS };
+    for (const k of Object.keys(DEFAULT_SETTINGS)) {
+      if (typeof savedSettings[k] === "boolean") st.settings[k] = savedSettings[k];
+    }
+    return st;
+  }
+
   function loadState() {
     try {
       const raw = localStorage.getItem(KEY) || localStorage.getItem(OLD_KEY);
       if (!raw) return blankState();
-      const parsed = JSON.parse(raw);
-      const st = Object.assign(blankState(), parsed);
-      st.likes = (st.likes || []).filter(Boolean);
-      st.later = (st.later || []).filter(Boolean);
-      st.history = (st.history || []).filter(Boolean);
-      st.dismissed = (st.dismissed || []).filter(Boolean);
-      st.progress = st.progress || {};
-      st.collapsedShelves = Object.assign({
-        continue: false,
-        later: true,
-      }, st.collapsedShelves || {});
-      st.laterCache = st.laterCache || {};
-      st.algorithm = Object.assign({
-        diversity: 0.35,
-        depth: 0.5,
-        discovery: 0.4,
-        boosts: {},
-        mutes: {},
-      }, st.algorithm || {});
-      const savedSettings = st.settings && typeof st.settings === "object" ? st.settings : {};
-      st.settings = { ...DEFAULT_SETTINGS };
-      for (const k of Object.keys(DEFAULT_SETTINGS)) {
-        if (typeof savedSettings[k] === "boolean") st.settings[k] = savedSettings[k];
-      }
-      return st;
+      return normalizeState(JSON.parse(raw));
     } catch {
       return blankState();
     }
@@ -172,6 +181,121 @@
       localStorage.setItem(KEY, JSON.stringify(state));
     } catch {}
   };
+
+  function getCanonicalSlug(v) {
+    if (!v) return "";
+    if (v.channel && /real engineering/i.test(v.channel)) {
+      return "maths-engineering";
+    }
+    const s = v.categorySlug || v.category_slug || v.area || "";
+    const aliasMap = {
+      originals: "video-essays",
+      storytelling: "video-essays",
+      engineering: "maths-engineering",
+      tech: "coding-software-ai",
+      "creator-tools": "coding-software-ai",
+      science: "physics-chemistry-space",
+      health: "biology-medicine",
+      history: "history-mythology",
+      music: "art-music-design",
+      arts: "art-music-design",
+      design: "art-music-design",
+      fashion: "art-music-design",
+      "gaming-challenges": "game-design-essays",
+      food: "food-and-drink",
+      "making-things": "craft-restore",
+      culture: "travel-socioculture",
+      urbanism: "travel-socioculture",
+      travel: "travel-socioculture",
+      money: "business-law",
+      news: "world-news-geopolitics",
+      "true-crime": "creepy-horror-weird",
+      "film-tv": "anime-movies-books",
+      animation: "anime-movies-books",
+      fiction: "anime-movies-books",
+      entertainment: "comedy",
+      productivity: "misc",
+    };
+    return aliasMap[s] || s;
+  }
+
+  function rememberSignalMeta(id, videoObj = null) {
+    if (!id) return;
+    const v = videoObj || loadedVideosMap.get(id) || (typeof engine !== "undefined" && engine && engine.byId && engine.byId.get(id));
+    if (!v) return;
+    const slug = getCanonicalSlug(v);
+    const ch = v.channel || "";
+    if (!slug && !ch) return;
+    state.signalMeta = state.signalMeta || {};
+    state.signalMeta[id] = { c: ch, s: slug };
+    const keys = Object.keys(state.signalMeta);
+    if (keys.length > 400) {
+      for (const oldKey of keys.slice(0, keys.length - 400)) {
+        delete state.signalMeta[oldKey];
+      }
+    }
+  }
+
+  function getSignalMeta(id) {
+    if (!id) return null;
+    const v = loadedVideosMap.get(id) || (typeof engine !== "undefined" && engine && engine.byId && engine.byId.get(id));
+    if (v) {
+      return { channel: v.channel || "", categorySlug: getCanonicalSlug(v) };
+    }
+    const m = state.signalMeta && state.signalMeta[id];
+    if (m && (m.c || m.s)) {
+      return { channel: m.c || "", categorySlug: m.s || "" };
+    }
+    const lc = state.laterCache && state.laterCache[id];
+    if (lc && (lc.channel || lc.categorySlug || lc.category_slug || lc.area)) {
+      return { channel: lc.channel || "", categorySlug: getCanonicalSlug(lc) };
+    }
+    const prog = state.progress && state.progress[id];
+    if (prog && prog.channel) {
+      return { channel: prog.channel, categorySlug: "" };
+    }
+    const note = state.notes && state.notes[id];
+    if (note && (note.channel || note.category)) {
+      return { channel: note.channel || "", categorySlug: "" };
+    }
+    return null;
+  }
+
+  function computeUserTaste() {
+    const catTally = {};
+    const creatorTally = {};
+    const seenCreators = new Set();
+    if (typeof categories !== "undefined" && Array.isArray(categories)) {
+      categories.forEach((c) => { catTally[c.id] = 0; });
+    }
+
+    const addSignal = (id, weight, markSeen = false) => {
+      const meta = getSignalMeta(id);
+      if (!meta) return;
+      if (meta.categorySlug) {
+        catTally[meta.categorySlug] = (catTally[meta.categorySlug] || 0) + weight;
+      }
+      if (meta.channel) {
+        creatorTally[meta.channel] = (creatorTally[meta.channel] || 0) + weight;
+        if (markSeen) seenCreators.add(meta.channel);
+      }
+    };
+
+    (state.likes || []).forEach((id) => addSignal(id, 1.0, true));
+    (state.later || []).forEach((id) => addSignal(id, 0.6, false));
+    (state.history || []).slice(0, 100).forEach((id) => addSignal(id, 0.4, true));
+    Object.keys(state.notes || {}).forEach((id) => addSignal(id, 1.2, false));
+
+    const algo = state.algorithm || {};
+    const mutes = algo.mutes || {};
+    const topCategories = Object.entries(catTally)
+      .filter(([slug, w]) => w > 0 && !mutes[slug])
+      .sort((a, b) => b[1] - a[1])
+      .map(([slug]) => slug);
+    const maxCatWeight = topCategories.length > 0 ? catTally[topCategories[0]] : 0;
+
+    return { catTally, creatorTally, seenCreators, topCategories, maxCatWeight };
+  }
 
   // Theme handling
   if (state.theme === "light") {
@@ -334,8 +458,25 @@
     return `${m} min essay`;
   }
 
+  function cleanMojibake(str) {
+    const s = String(str == null ? "" : str);
+    if (!s.includes("\uFFFD")) return s;
+    return s
+      .replace(/ \uFFFD /g, " — ")
+      .replace(/([a-zA-Z])\uFFFD([stmd]|ve|re|ll)\b/gi, "$1'$2")
+      .replace(/(^|[\s(\[])\uFFFD([^\uFFFD]+?)\uFFFD(?=$|[\s.,!?;:)\]])/g, '$1"$2"')
+      .replace(/([a-zA-Z]s)\uFFFD(?=$|[\s.,!?;:)\]])/gi, "$1'")
+      .replace(/(\d)\uFFFD(\d)/g, "$1–$2")
+      .replace(/(^|\s)\uFFFD(\d{2}s?\b)/g, "$1'$2")
+      .replace(/([a-z])\uFFFD([A-Z])/g, "$1… $2")
+      .replace(/--\uFFFD/g, "-- ")
+      .replace(/([a-zA-Z0-9])\uFFFD(?=\s)/g, "$1…")
+      .replace(/\uFFFD+$/g, "…")
+      .replace(/\uFFFD{2,}/g, " ");
+  }
+
   function esc(str) {
-    return String(str == null ? "" : str).replace(
+    return cleanMojibake(str).replace(
       /[&<>"']/g,
       (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c])
     );
@@ -1117,6 +1258,11 @@
   }
 
   // Build authentic YouTube Video Card
+  function videoHref(id, startSec) {
+    const base = `/v/${encodeURIComponent(id)}`;
+    return startSec && startSec > 0 ? `${base}?t=${Math.floor(startSec)}` : base;
+  }
+
   function renderVideoCard(v) {
     const liked = (state.likes || []).includes(v.id);
     const saved = (state.later || []).includes(v.id);
@@ -1162,18 +1308,20 @@
 
     return `
       <article class="video-card" data-id="${esc(v.id)}">
-        <div class="card-thumb-wrap" data-action="watch" data-id="${esc(v.id)}">
-          <img
-            class="card-thumb"
-            src="${esc(thumbSrc(v.id, v.thumb || `https://i.ytimg.com/vi/${v.id}/hqdefault.jpg`))}"
-            alt="${esc(v.title)}"
-            loading="lazy"
-            decoding="async"
-            onerror="if(!this.dataset.fb){this.dataset.fb='1';this.src='${esc(v.thumb || `https://i.ytimg.com/vi/${esc(v.id)}/hqdefault.jpg`)}';}else{this.onerror=null;this.src='https://i.ytimg.com/vi/${esc(v.id)}/hqdefault.jpg';}"
-          />
-          ${durationLabel ? `<span class="card-duration-badge">${esc(durationLabel)}</span>` : ""}
-          ${progressBarHtml}
-          ${votePillHtml}
+        <div class="card-thumb-wrap">
+          <a class="card-thumb-link" href="${videoHref(v.id)}" data-action="watch" data-id="${esc(v.id)}" aria-label="${esc(v.title)}">
+            <img
+              class="card-thumb"
+              src="${esc(thumbSrc(v.id, v.thumb || `https://i.ytimg.com/vi/${v.id}/hqdefault.jpg`))}"
+              alt="${esc(v.title)}"
+              loading="lazy"
+              decoding="async"
+              onerror="if(!this.dataset.fb){this.dataset.fb='1';this.src='${esc(v.thumb || `https://i.ytimg.com/vi/${esc(v.id)}/hqdefault.jpg`)}';}else{this.onerror=null;this.src='https://i.ytimg.com/vi/${esc(v.id)}/hqdefault.jpg';}"
+            />
+            ${durationLabel ? `<span class="card-duration-badge">${esc(durationLabel)}</span>` : ""}
+            ${progressBarHtml}
+            ${votePillHtml}
+          </a>
           
           <div class="card-quick-actions">
             ${partyQuickBtnHtml}
@@ -1191,6 +1339,9 @@
                   : `<path d="M19 13h-6v6h-2v-6H5v-2h6V5h2v6h6v2z"/>`}
               </svg>
             </button>
+            <button class="quick-btn" data-action="copy-link" data-id="${esc(v.id)}" title="Copy video link" aria-label="Copy video link">
+              <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/></svg>
+            </button>
             <button class="quick-btn" data-action="dismiss" data-id="${esc(v.id)}" title="Not interested">
               <svg viewBox="0 0 24 24" width="13" height="13" fill="currentColor"><path d="M19 6.41L17.59 5 12 10.59 6.41 5 5 6.41 10.59 12 5 17.59 6.41 19 12 13.41 17.59 19 19 17.59 13.41 12z"/></svg>
             </button>
@@ -1202,9 +1353,9 @@
             ${avatarHtml}
           </div>
           <div class="card-meta">
-            <h3 class="card-title" data-action="watch" data-id="${esc(v.id)}" data-orig-title="${esc(v.title)}" title="${cachedDeArrowTitle(v.id) ? `DeArrow: "${esc(cachedDeArrowTitle(v.id))}" (Original: "${esc(v.title)}")` : esc(v.title)}">
+            <a class="card-title" href="${videoHref(v.id)}" data-action="watch" data-id="${esc(v.id)}" data-orig-title="${esc(v.title)}" title="${cachedDeArrowTitle(v.id) ? `DeArrow: "${esc(cachedDeArrowTitle(v.id))}" (Original: "${esc(v.title)}")` : esc(v.title)}">
               ${esc(cachedDeArrowTitle(v.id) || v.title)}
-            </h3>
+            </a>
             <div class="card-channel-name" data-action="channel" data-channel="${esc(v.channel)}" title="${esc(v.channel)}">
               <span>${esc(v.channel)}</span>${yearStr ? `<span class="card-meta-sep">·</span><span class="card-upload-year">${esc(yearStr)}</span>` : ""}
             </div>
@@ -1250,21 +1401,23 @@
                 const dur = item.duration || 0;
                 const pct = dur > 0 ? Math.min(100, Math.max(3, Math.round((item.seconds / dur) * 100))) : 50;
                 return `
-                  <article class="continue-card" data-action="watch" data-id="${esc(item.id)}" data-start="${Math.floor(item.seconds)}">
+                  <article class="continue-card">
                     <button type="button" class="continue-card-dismiss" data-action="dismiss-continue" data-id="${esc(item.id)}" title="Remove from Continue Watching">
                       <svg viewBox="0 0 24 24" width="12" height="12" fill="currentColor"><path d="M19 6.41L17.59 5 12 10.59 6.41 5 5 6.41 10.59 12 5 17.59 6.41 19 12 13.41 17.59 19 19 17.59 13.41 12z"/></svg>
                     </button>
-                    <div class="continue-card-thumb-wrap">
-                      <img class="continue-card-thumb" src="${esc(item.thumb || `https://i.ytimg.com/vi/${esc(item.id)}/hqdefault.jpg`)}" alt="${esc(item.title)}" loading="lazy" />
-                      <div class="card-progress-bar"><div class="card-progress-fill" style="width: ${pct}%;"></div></div>
-                    </div>
-                    <div class="continue-card-info">
-                      <div class="continue-card-title" title="${esc(item.title)}">${esc(item.title)}</div>
-                      <div class="continue-card-meta">
-                        <span>${esc(item.channel || "Curated Channel")}</span>
-                        <span class="continue-resume-time">Resume from ${formatTimestamp(item.seconds)}</span>
+                    <a class="continue-card-link" href="${videoHref(item.id, item.seconds)}" data-action="watch" data-id="${esc(item.id)}" data-start="${Math.floor(item.seconds)}">
+                      <div class="continue-card-thumb-wrap">
+                        <img class="continue-card-thumb" src="${esc(item.thumb || `https://i.ytimg.com/vi/${esc(item.id)}/hqdefault.jpg`)}" alt="${esc(item.title)}" loading="lazy" />
+                        <div class="card-progress-bar"><div class="card-progress-fill" style="width: ${pct}%;"></div></div>
                       </div>
-                    </div>
+                      <div class="continue-card-info">
+                        <div class="continue-card-title" title="${esc(item.title)}">${esc(item.title)}</div>
+                        <div class="continue-card-meta">
+                          <span>${esc(item.channel || "Curated Channel")}</span>
+                          <span class="continue-resume-time">Resume from ${formatTimestamp(item.seconds)}</span>
+                        </div>
+                      </div>
+                    </a>
                   </article>
                 `;
               }).join("")}
@@ -1324,22 +1477,24 @@
                 }
                 const startSec = prog && prog.seconds > 10 ? Math.floor(prog.seconds) : 0;
                 return `
-                  <article class="continue-card" data-action="watch" data-id="${esc(item.id)}" ${startSec ? `data-start="${startSec}"` : ""}>
+                  <article class="continue-card">
                     <button type="button" class="continue-card-dismiss" data-action="dismiss-shelf-later" data-id="${esc(item.id)}" title="Remove from Watch Later">
                       <svg viewBox="0 0 24 24" width="12" height="12" fill="currentColor"><path d="M19 6.41L17.59 5 12 10.59 6.41 5 5 6.41 10.59 12 5 17.59 6.41 19 12 13.41 17.59 19 19 17.59 13.41 12z"/></svg>
                     </button>
-                    <div class="continue-card-thumb-wrap">
-                      <img class="continue-card-thumb" src="${esc(item.thumb || `https://i.ytimg.com/vi/${esc(item.id)}/hqdefault.jpg`)}" alt="${esc(item.title)}" loading="lazy" />
-                      ${progressHtml}
-                      ${dur ? `<span class="shelf-card-duration">${formatDuration(dur)}</span>` : ""}
-                    </div>
-                    <div class="continue-card-info">
-                      <div class="continue-card-title" title="${esc(item.title)}">${esc(item.title)}</div>
-                      <div class="continue-card-meta">
-                        <span>${esc(item.channel || "Curated Channel")}</span>
-                        ${item.category ? `<span class="shelf-card-cat">${esc(item.category)}</span>` : ""}
+                    <a class="continue-card-link" href="${videoHref(item.id, startSec)}" data-action="watch" data-id="${esc(item.id)}" ${startSec ? `data-start="${startSec}"` : ""}>
+                      <div class="continue-card-thumb-wrap">
+                        <img class="continue-card-thumb" src="${esc(item.thumb || `https://i.ytimg.com/vi/${esc(item.id)}/hqdefault.jpg`)}" alt="${esc(item.title)}" loading="lazy" />
+                        ${progressHtml}
+                        ${dur ? `<span class="shelf-card-duration">${formatDuration(dur)}</span>` : ""}
                       </div>
-                    </div>
+                      <div class="continue-card-info">
+                        <div class="continue-card-title" title="${esc(item.title)}">${esc(item.title)}</div>
+                        <div class="continue-card-meta">
+                          <span>${esc(item.channel || "Curated Channel")}</span>
+                          ${item.category ? `<span class="shelf-card-cat">${esc(item.category)}</span>` : ""}
+                        </div>
+                      </div>
+                    </a>
                   </article>
                 `;
               }).join("")}
@@ -1978,6 +2133,7 @@
   // Markdown & Live Preview Engine (Obsidian Style WYSIWYG & Tracking)
   // ==========================================================================
   let playerCurrentSeconds = 0;
+  let ytIframeReady = false;
   let lastProgressSaveTime = 0;
   let saveDebounceTimer = null;
   let currentNotesMarkdown = "";
@@ -2033,10 +2189,12 @@
 
       // When YouTube player signals readiness, register listeners
       if (data.event === "onReady" || data.event === "initialDelivery") {
+        ytIframeReady = true;
         registerIframeListeners();
       }
 
       if (data.event === "infoDelivery" && data.info) {
+        ytIframeReady = true;
         if (typeof data.info.currentTime === "number") {
           playerCurrentSeconds = Math.floor(data.info.currentTime);
 
@@ -3939,7 +4097,7 @@ ${content}
           const dur = r.duration ? formatDuration(r.duration) : "";
           const thumbUrl = r.thumb || `https://i.ytimg.com/vi/${r.id}/hqdefault.jpg`;
           return `
-          <div class="related-card" data-action="watch" data-id="${esc(r.id)}">
+          <a class="related-card" href="${videoHref(r.id)}" data-action="watch" data-id="${esc(r.id)}">
             <div class="related-thumb-wrap">
               <img class="related-thumb" src="${esc(thumbSrc(r.id, thumbUrl))}" alt="" loading="lazy" decoding="async" onerror="if(!this.dataset.fb){this.dataset.fb='1';this.src='${esc(thumbUrl)}';}else{this.onerror=null;this.src='https://i.ytimg.com/vi/${esc(r.id)}/hqdefault.jpg';}" />
               ${dur ? `<span class="related-duration">${esc(dur)}</span>` : ""}
@@ -3949,7 +4107,7 @@ ${content}
               <div class="related-channel">${esc(r.channel)}</div>
               <div class="related-stats">${formatViews(r.views || 0)} • ${formatRelativeTime(r.published)}</div>
             </div>
-          </div>`;
+          </a>`;
         })
         .join("");
       hydrateDeArrowTitles(relatedList);
@@ -4073,11 +4231,12 @@ ${content}
     videoPlaybackStartTime = Date.now();
 
     // Record in history
+    rememberSignalMeta(v.id, v);
     if (!state.history.includes(videoId)) {
       state.history.unshift(videoId);
       if (state.history.length > 200) state.history.pop();
-      saveState();
     }
+    saveState();
 
     const partyQuery = (partyState && partyState.inParty && partyState.roomId) ? `?party=${partyState.roomId}` : "";
     const cleanUrl = `/v/${v.id}${partyQuery}`;
@@ -4105,13 +4264,36 @@ ${content}
     }
 
     playerCurrentSeconds = startSec;
-    const originParam = `&origin=${encodeURIComponent(window.location.origin)}`;
-    iframe.src = `https://www.youtube.com/embed/${encodeURIComponent(v.id)}?autoplay=1&enablejsapi=1&playsinline=1${originParam}${startSec > 0 ? `&start=${startSec}` : ""}`;
-    iframe.onload = () => {
+    if (ytIframeReady && iframe.src && iframe.src.includes("youtube.com/embed/") && iframe.contentWindow) {
+      iframe.contentWindow.postMessage(
+        JSON.stringify({
+          event: "command",
+          func: "loadVideoById",
+          args: [{ videoId: v.id, startSeconds: startSec }],
+        }),
+        "*"
+      );
       registerIframeListeners();
-      setTimeout(registerIframeListeners, 500);
-      setTimeout(registerIframeListeners, 1500);
-    };
+    } else {
+      ytIframeReady = false;
+      const originParam = `&origin=${encodeURIComponent(window.location.origin)}`;
+      iframe.src = `https://www.youtube.com/embed/${encodeURIComponent(v.id)}?autoplay=1&enablejsapi=1&playsinline=1${originParam}${startSec > 0 ? `&start=${startSec}` : ""}`;
+      iframe.onload = () => {
+        registerIframeListeners();
+        setTimeout(registerIframeListeners, 500);
+        setTimeout(registerIframeListeners, 1500);
+      };
+    }
+
+    const ytOutBtn = document.getElementById("watch-btn-youtube");
+    if (ytOutBtn) {
+      const baseYtUrl = `https://www.youtube.com/watch?v=${encodeURIComponent(v.id)}`;
+      ytOutBtn.href = startSec > 0 ? `${baseYtUrl}&t=${startSec}s` : baseYtUrl;
+      ytOutBtn.onclick = () => {
+        const cur = playerCurrentSeconds >= 10 ? Math.floor(playerCurrentSeconds) : startSec;
+        ytOutBtn.href = cur > 0 ? `${baseYtUrl}&t=${cur}s` : baseYtUrl;
+      };
+    }
 
     if (partyState && partyState.inParty && !partyState.isRemoteUpdate) {
       sendParty({
@@ -4120,7 +4302,7 @@ ${content}
         videoId: v.id,
       });
     }
-    titleEl.textContent = v.title;
+    titleEl.textContent = cleanMojibake(v.title);
     avatarEl.src =
       v.channelAvatar ||
       `https://ui-avatars.com/api/?name=${encodeURIComponent(v.channel)}&background=333&color=fff`;
@@ -4136,12 +4318,12 @@ ${content}
       window.location.hash = `#/channel/${encodeURIComponent(v.channel)}`;
     };
     statsEl.textContent = `${formatViews(v.views || 0)}  •  ${formatRelativeTime(v.published)}`;
-    descEl.textContent = v.description || "Loading verified description from archives...";
+    descEl.textContent = cleanMojibake(v.description) || "Loading verified description from archives...";
 
     // Miniplayer Metadata Sync
     const miniTitle = document.getElementById("miniplayer-title");
     const miniChannel = document.getElementById("miniplayer-channel");
-    if (miniTitle) miniTitle.textContent = v.title;
+    if (miniTitle) miniTitle.textContent = cleanMojibake(v.title);
     if (miniChannel) miniChannel.textContent = v.channel;
 
     // Breadcrumb and links
@@ -4153,7 +4335,7 @@ ${content}
         window.location.hash = v.categorySlug ? `#/?category=${encodeURIComponent(v.categorySlug)}` : "#/";
       };
     }
-    if (crumbTitle) crumbTitle.textContent = v.title;
+    if (crumbTitle) crumbTitle.textContent = cleanMojibake(v.title);
     if (watchChannelFilterBtn) {
       watchChannelFilterBtn.onclick = () => {
         minimizeToMiniplayer();
@@ -4183,7 +4365,7 @@ ${content}
         full.area = full.area || full.categorySlug;
         loadedVideosMap.set(full.id, full);
         if (full.description) {
-          descEl.textContent = full.description;
+          descEl.textContent = cleanMojibake(full.description);
         } else {
           descEl.textContent = "No description provided by creator.";
         }
@@ -4241,6 +4423,7 @@ ${content}
     }
 
     const iframe = document.getElementById("player-iframe");
+    ytIframeReady = false;
     if (iframe) iframe.src = "";
     if (watchView) {
       watchView.classList.remove("miniplayer-mode");
@@ -4303,6 +4486,7 @@ ${content}
       }
     } else {
       state.likes.push(id);
+      rememberSignalMeta(id);
       showToast("Saved to Liked Videos");
     }
     saveState();
@@ -4335,6 +4519,7 @@ ${content}
       });
     } else {
       const v = loadedVideosMap.get(id) || (engine && engine.byId && engine.byId.get(id));
+      rememberSignalMeta(id, v);
       state.notes[id] = {
         text: "Marked as studied.",
         updatedAt: Date.now(),
@@ -4384,6 +4569,7 @@ ${content}
       state.later.push(id);
       const v = loadedVideosMap.get(id) || (engine && engine.byId && engine.byId.get(id));
       if (v) cacheLaterVideo(v);
+      rememberSignalMeta(id, v);
       showToast("Saved to Watch Later");
     }
     saveState();
@@ -4457,10 +4643,17 @@ ${content}
     const id = btn.getAttribute("data-id");
 
     if (action === "watch") {
+      if ((e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || e.button !== 0) && (btn.tagName === "A" || btn.closest("a[href]"))) {
+        return;
+      }
       e.preventDefault();
       const startSec = btn.getAttribute("data-start") ? Number(btn.getAttribute("data-start")) : null;
       openWatch(id, startSec);
     } else if (action === "channel") {
+      if ((e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || e.button !== 0) && btn.tagName === "A") {
+        e.stopPropagation();
+        return;
+      }
       e.preventDefault();
       e.stopPropagation();
       const ch = btn.getAttribute("data-channel");
@@ -4594,6 +4787,20 @@ ${content}
           title,
         });
       }
+    } else if (action === "copy-link") {
+      e.preventDefault();
+      e.stopPropagation();
+      if (!id) return;
+      const url = `${window.location.origin}${videoHref(id)}`;
+      if (navigator.clipboard && navigator.clipboard.writeText) {
+        navigator.clipboard.writeText(url).then(() => {
+          showToast("Video link copied!");
+        }).catch(() => {
+          window.prompt("Copy video link:", url);
+        });
+      } else {
+        window.prompt("Copy video link:", url);
+      }
     } else if (action === "share") {
       shareCurrentVideo();
     } else if (action === "close-help") {
@@ -4693,22 +4900,7 @@ ${content}
     }
 
     // Compute Category Affinities
-    const catTally = {};
-    const creatorTally = {};
-    categories.forEach((c) => { catTally[c.id] = 0; });
-
-    const countVideo = (id, weight) => {
-      const v = loadedVideosMap.get(id) || engine.byId.get(id);
-      if (!v) return;
-      const slug = v.categorySlug || v.category_slug || v.area || "";
-      if (slug) catTally[slug] = (catTally[slug] || 0) + weight;
-      if (v.channel) creatorTally[v.channel] = (creatorTally[v.channel] || 0) + weight;
-    };
-
-    (state.likes || []).forEach((id) => countVideo(id, 1.0));
-    (state.later || []).forEach((id) => countVideo(id, 0.6));
-    (state.history || []).slice(0, 60).forEach((id) => countVideo(id, 0.35));
-    Object.keys(state.notes || {}).forEach((id) => countVideo(id, 0.8));
+    const { catTally, creatorTally } = computeUserTaste();
 
     const totalWeight = Object.values(catTally).reduce((a, b) => a + b, 0) || 1;
     const sortedCats = Object.entries(catTally)
@@ -4925,6 +5117,71 @@ ${content}
     });
   }
 
+  const btnDataExport = document.getElementById("btn-data-export");
+  if (btnDataExport) {
+    btnDataExport.addEventListener("click", () => {
+      let dearrowTitles = null;
+      try {
+        const rawDeArrow = localStorage.getItem("dearrow_titles");
+        if (rawDeArrow) dearrowTitles = JSON.parse(rawDeArrow);
+      } catch {}
+      const payload = {
+        version: 1,
+        app: "suntube",
+        exportedAt: new Date().toISOString(),
+        state,
+        ...(dearrowTitles ? { dearrowTitles } : {}),
+      };
+      const blob = new Blob([JSON.stringify(payload, null, 2)], { type: "application/json" });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = `healtube-backup-${new Date().toISOString().slice(0, 10)}.json`;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
+      showToast("All data exported!");
+    });
+  }
+
+  const btnDataImport = document.getElementById("btn-data-import");
+  const inputDataImport = document.getElementById("input-data-import");
+  if (btnDataImport && inputDataImport) {
+    btnDataImport.addEventListener("click", () => inputDataImport.click());
+    inputDataImport.addEventListener("change", async () => {
+      const file = inputDataImport.files && inputDataImport.files[0];
+      if (!file) return;
+      try {
+        const parsed = JSON.parse(await file.text());
+        const rawState = parsed && typeof parsed === "object" && parsed.state && typeof parsed.state === "object"
+          ? parsed.state
+          : parsed;
+        const knownKeys = ["likes", "later", "history", "notes", "progress", "algorithm", "settings", "dismissed", "theme"];
+        if (!rawState || typeof rawState !== "object" || !knownKeys.some((k) => k in rawState)) {
+          throw new Error("Invalid backup format");
+        }
+        Object.assign(state, normalizeState(rawState));
+        saveState();
+        if (parsed && parsed.dearrowTitles && typeof parsed.dearrowTitles === "object") {
+          try {
+            localStorage.setItem("dearrow_titles", JSON.stringify(parsed.dearrowTitles));
+          } catch {}
+        }
+        document.documentElement.setAttribute("data-theme", state.theme === "light" ? "light" : "dark");
+        syncSettingsSwitches();
+        renderAlgorithmModalContent();
+        updateUIButtons();
+        handleRoute();
+        showToast("Data imported successfully!");
+      } catch {
+        showToast("Could not import: invalid backup JSON file.");
+      } finally {
+        inputDataImport.value = "";
+      }
+    });
+  }
+
   const algoTabBtns = document.querySelectorAll(".algo-tab-btn");
   function showSettingsTab(tab) {
     algoTabBtns.forEach((b) => b.classList.toggle("active", b.getAttribute("data-tab") === tab));
@@ -4963,8 +5220,9 @@ ${content}
       const titleEl = card.querySelector(".card-title, .related-title");
       const orig = titleEl && titleEl.getAttribute("data-orig-title");
       if (!on && orig) {
-        titleEl.textContent = orig;
-        titleEl.setAttribute("title", orig);
+        const cleanedOrig = cleanMojibake(orig);
+        titleEl.textContent = cleanedOrig;
+        titleEl.setAttribute("title", cleanedOrig);
       }
     });
     if (on) {
@@ -4972,11 +5230,12 @@ ${content}
       const fullWatch = watchView && !watchView.hidden && !watchView.classList.contains("miniplayer-mode");
       hydrateDeArrowTitles(fullWatch ? document.getElementById("watch-related-list") : appEl);
     } else if (currentWatchVideo && currentWatchVideo.title) {
+      const cleanedTitle = cleanMojibake(currentWatchVideo.title);
       const watchTitle = document.getElementById("watch-title");
       const miniTitle = document.getElementById("miniplayer-title");
-      if (watchTitle) watchTitle.textContent = currentWatchVideo.title;
-      if (miniTitle) miniTitle.textContent = currentWatchVideo.title;
-      if (crumbTitle) crumbTitle.textContent = currentWatchVideo.title;
+      if (watchTitle) watchTitle.textContent = cleanedTitle;
+      if (miniTitle) miniTitle.textContent = cleanedTitle;
+      if (crumbTitle) crumbTitle.textContent = cleanedTitle;
     }
   }
   function applySettingChange(key) {
@@ -5579,15 +5838,15 @@ ${content}
 
           return `
             <article class="video-card studied-card" data-id="${esc(v.id)}">
-              <div class="card-thumb-wrap" data-action="watch" data-id="${esc(v.id)}">
+              <a class="card-thumb-wrap" href="${videoHref(v.id)}" data-action="watch" data-id="${esc(v.id)}">
                 <img class="card-thumb" src="${esc(v.thumb)}" alt="${esc(v.title)}" loading="lazy" />
                 <span class="card-cat-badge">Studied</span>
-              </div>
+              </a>
               <div class="card-info">
                 <div class="card-meta">
-                  <h3 class="card-title" data-action="watch" data-id="${esc(v.id)}" title="${esc(v.title)}">
+                  <a class="card-title" href="${videoHref(v.id)}" data-action="watch" data-id="${esc(v.id)}" title="${esc(v.title)}">
                     ${esc(v.title)}
-                  </h3>
+                  </a>
                   <div class="card-channel-name">
                     <span>${esc(v.channel)}</span>
                   </div>
@@ -5892,55 +6151,13 @@ ${content}
     feedPage = 1;
     isFetchingMore = false;
 
-    function getCanonicalSlug(v) {
-      if (!v) return "";
-      if (v.channel && /real engineering/i.test(v.channel)) {
-        return "maths-engineering";
-      }
-      const s = v.categorySlug || v.category_slug || v.area || "";
-      const aliasMap = {
-        originals: "video-essays",
-        storytelling: "video-essays",
-        engineering: "maths-engineering",
-        tech: "coding-software-ai",
-        "creator-tools": "coding-software-ai",
-        science: "physics-chemistry-space",
-        health: "biology-medicine",
-        history: "history-mythology",
-        music: "art-music-design",
-        arts: "art-music-design",
-        design: "art-music-design",
-        fashion: "art-music-design",
-        "gaming-challenges": "game-design-essays",
-        food: "food-and-drink",
-        "making-things": "craft-restore",
-        culture: "travel-socioculture",
-        urbanism: "travel-socioculture",
-        travel: "travel-socioculture",
-        money: "business-law",
-        news: "world-news-geopolitics",
-        "true-crime": "creepy-horror-weird",
-        "film-tv": "anime-movies-books",
-        animation: "anime-movies-books",
-        fiction: "anime-movies-books",
-        entertainment: "comedy",
-        productivity: "misc",
-      };
-      return aliasMap[s] || s;
-    }
-
     function applyAlgorithmToVideos(videoList) {
       if (!videoList || !videoList.length) return [];
       const algo = state.algorithm || { diversity: 0.35, depth: 0.5, discovery: 0.4, boosts: {}, mutes: {} };
-      const seenCreators = new Set();
-      for (const id of (state.history || []).slice(0, 100)) {
-        const v = loadedVideosMap.get(id) || engine.byId.get(id);
-        if (v?.channel) seenCreators.add(v.channel);
-      }
-      for (const id of state.likes || []) {
-        const v = loadedVideosMap.get(id) || engine.byId.get(id);
-        if (v?.channel) seenCreators.add(v.channel);
-      }
+      const taste = computeUserTaste();
+      const seenCreators = taste.seenCreators;
+      const diversity = typeof algo.diversity === "number" ? algo.diversity : 0.35;
+      const focusWeight = Math.max(0.15, (0.75 - diversity) / 0.65);
 
       const filtered = videoList.filter((v) => {
         const slug = getCanonicalSlug(v);
@@ -5951,8 +6168,12 @@ ${content}
         let multiplier = 1.0;
         const slug = getCanonicalSlug(v);
 
+        if (taste.maxCatWeight > 0 && taste.catTally[slug] > 0) {
+          multiplier *= 1.0 + (taste.catTally[slug] / taste.maxCatWeight) * 0.45 * focusWeight;
+        }
+
         if (algo.boosts && algo.boosts[slug]) {
-          multiplier *= 1.35;
+          multiplier *= 1.0 + 0.45 * (0.6 + focusWeight * 0.4);
         }
 
         const dur = v.duration || 0;
@@ -5971,8 +6192,9 @@ ${content}
           if (!isUnseen) multiplier *= 1.0 + (0.5 - algo.discovery) * 0.7;
         }
 
-        // Exploration jitter ensures fresh, non-static ordering on refreshes
-        const jitter = 0.92 + 0.16 * Math.random();
+        // Exploration jitter scales with diversity (tighter focus at 0.10, more serendipity at 0.70)
+        const jitterAmp = 0.06 + diversity * 0.28;
+        const jitter = (1 - jitterAmp / 2) + jitterAmp * Math.random();
         return { video: v, score: (v.quality || 50) * multiplier * jitter };
       });
 
@@ -6030,6 +6252,7 @@ ${content}
       const seenIds = Array.from(new Set([...recentDismissed, ...allSeen])).slice(0, 30).join(",");
       const algo = state.algorithm || {};
       const mutedSlugs = Object.keys(algo.mutes || {}).filter((k) => algo.mutes[k]);
+      const taste = computeUserTaste();
       let url = `/api/feed?page=${feedPage}&limit=36`;
       if (!qParam) {
         const feedSeed = Math.floor(Math.random() * 1000);
@@ -6045,14 +6268,23 @@ ${content}
         url += `&min_dur=2700&max_dur=5400`;
       } else if (currentRuntimeFilter === "epic") {
         url += `&min_dur=5400`;
+      } else if (!qParam && typeof algo.depth === "number" && algo.depth !== 0.5) {
+        url += `&depth=${encodeURIComponent(algo.depth)}`;
       }
 
       if (qParam) {
         url += `&q=${encodeURIComponent(qParam)}`;
         if (mutedSlugs.length > 0) url += `&mutes=${encodeURIComponent(mutedSlugs.join(","))}`;
       } else {
-        if (currentCategory) url += `&area=${encodeURIComponent(currentCategory)}`;
-        else if (mutedSlugs.length > 0) url += `&mutes=${encodeURIComponent(mutedSlugs.join(","))}`;
+        if (currentCategory) {
+          url += `&area=${encodeURIComponent(currentCategory)}`;
+        } else {
+          if (mutedSlugs.length > 0) url += `&mutes=${encodeURIComponent(mutedSlugs.join(","))}`;
+          const explicitBoosts = Object.keys(algo.boosts || {}).filter((k) => algo.boosts[k] && !(algo.mutes && algo.mutes[k]));
+          const boostSlugs = Array.from(new Set([...explicitBoosts, ...taste.topCategories])).slice(0, 6);
+          if (boostSlugs.length > 0) url += `&boosts=${encodeURIComponent(boostSlugs.join(","))}`;
+          url += `&diversity=${encodeURIComponent(typeof algo.diversity === "number" ? algo.diversity : 0.35)}`;
+        }
         if (seenIds) url += `&seen=${encodeURIComponent(seenIds)}`;
       }
 
@@ -6086,10 +6318,10 @@ ${content}
           data.items = data.items.filter((v) => v.duration >= 5400);
         }
 
+        data.items.forEach((v) => loadedVideosMap.set(v.id, v));
         if (!qParam) {
           data.items = applyAlgorithmToVideos(data.items);
         }
-        data.items.forEach((v) => loadedVideosMap.set(v.id, v));
 
         let feedTitle = "Curated For You";
         if (qParam) {

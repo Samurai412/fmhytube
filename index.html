@@ -447,6 +447,14 @@
                       </svg>
                       <span>Share</span>
                     </button>
+                    <a class="btn-pill" id="watch-btn-youtube" href="https://www.youtube.com/" target="_blank" rel="noopener noreferrer" title="Open video on YouTube">
+                      <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                        <path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"></path>
+                        <polyline points="15 3 21 3 21 9"></polyline>
+                        <line x1="10" y1="14" x2="21" y2="3"></line>
+                      </svg>
+                      <span>YouTube</span>
+                    </a>
                     <button class="btn-pill" id="watch-btn-party" data-action="toggle-party" title="Watch Party (Sync with friends)">
                       <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
                         <path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"></path>
@@ -809,6 +817,17 @@
             </span>
             <input type="checkbox" class="settings-switch" id="setting-returndislike" role="switch" aria-labelledby="setting-returndislike-title" aria-describedby="setting-returndislike-desc" />
           </label>
+          <div class="settings-row settings-row--data">
+            <span class="settings-row-text">
+              <span class="settings-row-title">Backup &amp; restore data</span>
+              <span class="settings-row-desc">Export or import all local data (likes, watch later, history, progress, notes, settings, and algorithm weights) as a JSON file.</span>
+            </span>
+            <div class="settings-data-actions">
+              <button type="button" class="btn-micro" id="btn-data-export">Export Data</button>
+              <button type="button" class="btn-micro" id="btn-data-import">Import Data</button>
+              <input type="file" id="input-data-import" accept="application/json,.json" hidden />
+            </div>
+          </div>
         </div>
 
         <!-- Tab 1: Visualize Taste Vector -->

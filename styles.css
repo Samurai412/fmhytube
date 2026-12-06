@@ -1468,6 +1468,14 @@ body.sidebar-collapsed .content-container {
   z-index: 5;
 }
 
+.continue-card-link {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  color: inherit;
+  text-decoration: none;
+}
+
 .continue-card-thumb-wrap {
   position: relative;
   width: 100%;
@@ -1676,11 +1684,10 @@ body.sidebar-collapsed .content-container {
   text-decoration: none;
   color: var(--yt-text-primary);
   cursor: pointer;
-  transition: transform var(--transition), border-color var(--transition), box-shadow var(--transition);
+  transition: border-color var(--transition), box-shadow var(--transition);
 }
 
 .channel-card:hover {
-  transform: translateY(-2px);
   border-color: var(--sun);
   box-shadow: 0 4px 14px rgba(0, 0, 0, 0.3);
 }
@@ -2014,12 +2021,23 @@ body.sidebar-collapsed .content-container {
 }
 
 .card-thumb-wrap {
+  display: block;
   position: relative;
   width: 100%;
   aspect-ratio: 16 / 9;
   overflow: hidden;
   border-radius: 10px;
   background: #121215;
+  color: inherit;
+  text-decoration: none;
+}
+
+.card-thumb-link {
+  display: block;
+  width: 100%;
+  height: 100%;
+  color: inherit;
+  text-decoration: none;
 }
 
 .card-thumb-wrap::after,
@@ -2132,6 +2150,7 @@ body.sidebar-collapsed .content-container {
   font-size: 14.5px;
   font-weight: 600;
   color: var(--text-primary);
+  text-decoration: none;
   letter-spacing: -0.015em;
   line-height: 1.35;
   display: -webkit-box;
@@ -3934,6 +3953,8 @@ body.watching-mode .watch-page {
   cursor: pointer;
   background: transparent;
   border: 1px solid transparent;
+  color: inherit;
+  text-decoration: none;
   transition: all var(--transition);
 }
 
@@ -5237,6 +5258,13 @@ html.brand-fmhy:not([data-theme="light"]) .psc-btn-play:hover {
 .settings-on-features .algo-subtitle,
 .settings-on-features .algo-modal-footer {
   display: none;
+}
+
+.settings-data-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
 }
 
 .settings-row {
