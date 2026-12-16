@@ -3,7 +3,7 @@
  * Backed by Cloudflare D1 (suntube-db) and Cloudflare Workers Assets.
  */
 
-import CHANNEL_AVATARS from "./data/channel_avatars.js";
+import CHANNEL_AVATARS from "./data/channel_avatars.json" with { type: "json" };
 import { PartyManager, getPusherConfig, processPartyJoin, processPartyEvent } from "./server/party.mjs";
 
 const FEED_COLS = "id, title, channel, channel_id, channel_handle, channel_avatar, published, views, duration, category, category_slug, category_icon, quality, thumb";
@@ -20,8 +20,9 @@ const CATEGORY_MAP = {
   "philosophy-psychology": ["philosophy-psychology"],
   "art-music-design": ["art-music-design", "music", "arts", "design", "fashion"],
   "video-essays": ["video-essays", "storytelling", "originals"],
-  "game-design-essays": ["game-design-essays", "gaming-challenges"],
-  "edutainment": ["edutainment"],
+  "game-design-essays": ["game-design-essays", "gaming"],
+  "gaming-challenges": ["gaming-challenges"],
+  "edutainment": ["edutainment", "entertainment"],
   "tech-news-hardware": ["tech-news-hardware"],
   "food-and-drink": ["food-and-drink", "food"],
   "craft-restore": ["craft-restore", "making-things"],
@@ -32,7 +33,7 @@ const CATEGORY_MAP = {
   "world-news-geopolitics": ["world-news-geopolitics", "news"],
   "creepy-horror-weird": ["creepy-horror-weird", "true-crime"],
   "anime-movies-books": ["anime-movies-books", "film-tv", "animation", "fiction"],
-  "comedy": ["comedy", "entertainment"],
+  "comedy": ["comedy"],
   "stand-up-performance": ["stand-up-performance"],
   "misc": ["misc", "productivity"],
 };
@@ -55,10 +56,12 @@ const FORUM_TAG_MAP = {
   "food-and-drink": "1571851208321138739",
   "philosophy-psychology": "1571851277254664314",
   "game-design-essays": "1571851336302202971",
+  "gaming-challenges": "1571851336302202971",
   "edutainment": "1571851397278732318",
   "creepy-horror-weird": "1571851397278732318",
   "comedy": "1571851397278732318",
   "stand-up-performance": "1571851397278732318",
+  "sports": "1571851397278732318",
   "misc": "1571851397278732318",
 };
 
@@ -76,7 +79,7 @@ function resolveForumTagId(rawCategory) {
   if (/craft|restore|car|auto|food|drink|cook/i.test(rawCategory)) return "1571851208321138739";
   if (/phil|psych/i.test(rawCategory)) return "1571851277254664314";
   if (/game/i.test(rawCategory)) return "1571851336302202971";
-  if (/edu|comedy|stand-up/i.test(rawCategory)) return "1571851397278732318";
+  if (/edu|comedy|stand-up|sport/i.test(rawCategory)) return "1571851397278732318";
   return null;
 }
 
@@ -90,6 +93,7 @@ const CANONICAL_CATEGORIES = [
   { id: "art-music-design", slug: "art-music-design", label: "Art / Music / Design", icon: "" },
   { id: "philosophy-psychology", slug: "philosophy-psychology", label: "Philosophy / Psychology", icon: "" },
   { id: "game-design-essays", slug: "game-design-essays", label: "Game Design / Essays", icon: "" },
+  { id: "gaming-challenges", slug: "gaming-challenges", label: "Gaming / Challenges", icon: "" },
   { id: "tech-news-hardware", slug: "tech-news-hardware", label: "Tech News / Hardware", icon: "" },
   { id: "biology-medicine", slug: "biology-medicine", label: "Biology / Medicine", icon: "" },
   { id: "food-and-drink", slug: "food-and-drink", label: "Food & Drink", icon: "" },
@@ -241,9 +245,13 @@ export default {
     const pathname = url.pathname;
 
     // Edge Cache Match for API GET requests (zero Worker CPU & zero D1 reads on hits)
-    // Feeds without search/channel rotate freely; search queries, channel feeds and static endpoints are cached at edge
+    // Cache /api/channels, /api/categories, /api/stats, /api/video, and /api/feed when no per-user `seen` param is sent
     const isSearchFeed = pathname === "/api/feed" && (url.searchParams.has("q") || url.searchParams.has("channel"));
-    const isApiGet = request.method === "GET" && pathname.startsWith("/api/") && pathname !== "/api/channels" && (pathname !== "/api/feed" || isSearchFeed);
+    const isFeedCacheable = pathname === "/api/feed" && !url.searchParams.has("seen");
+    const isApiGet = request.method === "GET" &&
+      pathname.startsWith("/api/") &&
+      !pathname.startsWith("/api/party/") &&
+      (pathname !== "/api/feed" || isFeedCacheable);
     let cacheKey = null;
     if (isApiGet && typeof caches !== "undefined") {
       try {
@@ -274,7 +282,9 @@ export default {
             total: Array.isArray(channels) ? channels.length : 0,
           },
           200,
-          300
+          300,
+          ctx,
+          cacheKey
         );
       } catch (err) {
         return jsonResponse({ error: err.message }, 500);
@@ -331,7 +341,7 @@ export default {
         if (body.hp || body.website_verification_code || body.website || body.email_confirm) {
           return jsonResponse({
             success: true,
-            message: "Channel suggestion submitted successfully! Thank you for helping curate suntube.",
+            message: "Channel suggestion submitted successfully! Thank you for helping curate fmhytube.",
           });
         }
 
@@ -349,8 +359,7 @@ export default {
         const cleanSubmitter = submitter ? (submitter.length > 100 ? submitter.slice(0, 100) : submitter) : "Anonymous Learner";
         const cleanCategory = category ? (category.length > 100 ? category.slice(0, 100) : category) : "General / Unspecified";
 
-        const reqHost = (request.headers.get("host") || "").toLowerCase();
-        const isFmhyReq = reqHost.includes("fmhy");
+        const isFmhyReq = true;
         const curatorName = isFmhyReq ? "fmhytube Curator" : "suntube Curator";
         const footerText = isFmhyReq ? "fmhytube • fmhytube.suntown.town" : "suntube • tube.suntown.town";
 
@@ -413,7 +422,7 @@ export default {
 
         return jsonResponse({
           success: true,
-          message: "Channel suggestion submitted successfully! Thank you for helping curate suntube.",
+          message: "Channel suggestion submitted successfully! Thank you for helping curate fmhytube.",
         });
       } catch (err) {
         return jsonResponse({ error: err.message, fallback: true, items: [] }, 200);
@@ -471,8 +480,7 @@ export default {
           return jsonResponse({ error: "Please select a reason for this report." }, 400);
         }
 
-        const reqHost = (request.headers.get("host") || "").toLowerCase();
-        const isFmhyReq = reqHost.includes("fmhy");
+        const isFmhyReq = true;
         const curatorName = isFmhyReq ? "fmhytube Moderation" : "suntube Moderation";
         const footerText = isFmhyReq ? "fmhytube • fmhytube.suntown.town" : "suntube • tube.suntown.town";
 
@@ -765,6 +773,28 @@ function createPartyManager(env) {
 
     // API: Feed (High-efficiency B-tree indexed read — strictly reads requested limit, zero whole-table scans)
     if (pathname === "/api/feed") {
+      const DUR_BUCKET_SQL = {
+        under10: (col) => `(${col} > 0 AND ${col} < 600)`,
+        "10_20": (col) => `(${col} >= 600 AND ${col} < 1200)`,
+        "20_45": (col) => `(${col} >= 1200 AND ${col} < 2700)`,
+        "45_90": (col) => `(${col} >= 2700 AND ${col} < 5400)`,
+        "90plus": (col) => `(${col} >= 5400)`,
+      };
+      const buildDurationSql = (durParam, col = "duration") => {
+        if (!durParam) return "";
+        const keys = durParam.split(",").map((s) => s.trim()).filter(Boolean);
+        const parts = [];
+        const seen = new Set();
+        for (const key of keys) {
+          if (seen.has(key)) continue;
+          const fn = DUR_BUCKET_SQL[key];
+          if (fn) {
+            seen.add(key);
+            parts.push(fn(col));
+          }
+        }
+        return parts.length > 0 ? `(${parts.join(" OR ")})` : "";
+      };
       // Rate Limiting on Feed API: Max 60 requests per minute per IP to protect daily worker quota
       const clientIp = request.headers.get("cf-connecting-ip") || request.headers.get("x-forwarded-for") || "unknown";
       if (!checkRateLimit(clientIp, "feed", 60, 60)) {
@@ -845,13 +875,18 @@ function createPartyManager(env) {
               ftsParams.push(...excludedSlugs);
             }
           }
-          if (!isNaN(searchMinDur) && searchMinDur > 0) {
-            ftsWhere += " AND v.duration >= ?";
-            ftsParams.push(searchMinDur);
-          }
-          if (!isNaN(searchMaxDur) && searchMaxDur > 0) {
-            ftsWhere += " AND v.duration <= ?";
-            ftsParams.push(searchMaxDur);
+          const searchDurSql = buildDurationSql(url.searchParams.get("dur"), "v.duration");
+          if (searchDurSql) {
+            ftsWhere += ` AND ${searchDurSql}`;
+          } else {
+            if (!isNaN(searchMinDur) && searchMinDur > 0) {
+              ftsWhere += " AND v.duration >= ?";
+              ftsParams.push(searchMinDur);
+            }
+            if (!isNaN(searchMaxDur) && searchMaxDur > 0) {
+              ftsWhere += " AND v.duration > 0 AND v.duration <= ?";
+              ftsParams.push(searchMaxDur);
+            }
           }
 
           const ftsSql = `
@@ -886,16 +921,21 @@ function createPartyManager(env) {
           const mutesList = mutesParam ? mutesParam.split(",").map((s) => s.trim()).filter(Boolean) : [];
           const excludedSlugs = new Set(mutesList.map((m) => REVERSE_CATEGORY_MAP[m] || m));
 
+          const durSql = buildDurationSql(url.searchParams.get("dur"), "duration");
           const minDur = parseInt(url.searchParams.get("min_dur"), 10);
           const maxDur = parseInt(url.searchParams.get("max_dur"), 10);
           const rawDepth = parseFloat(url.searchParams.get("depth"));
           const depth = Number.isFinite(rawDepth) ? Math.min(1.0, Math.max(0.0, rawDepth)) : 0.5;
-          const effectiveMinDur = (!isNaN(minDur) && minDur > 0)
-            ? minDur
-            : (depth >= 0.7 ? Math.round(1500 + (depth - 0.7) * 4000) : NaN);
-          const effectiveMaxDur = (!isNaN(maxDur) && maxDur > 0)
-            ? maxDur
-            : (depth <= 0.3 ? Math.round(1800 - (0.3 - depth) * 2000) : NaN);
+          const effectiveMinDur = durSql
+            ? NaN
+            : ((!isNaN(minDur) && minDur > 0)
+              ? minDur
+              : (depth >= 0.7 ? Math.round(1500 + (depth - 0.7) * 4000) : NaN));
+          const effectiveMaxDur = durSql
+            ? NaN
+            : ((!isNaN(maxDur) && maxDur > 0)
+              ? maxDur
+              : (depth <= 0.3 ? Math.round(1800 - (0.3 - depth) * 2000) : NaN));
 
           const boostsParam = url.searchParams.get("boosts");
           const boostsList = boostsParam ? boostsParam.split(",").map((s) => s.trim()).filter(Boolean) : [];
@@ -903,6 +943,11 @@ function createPartyManager(env) {
 
           const rawDiversity = parseFloat(url.searchParams.get("diversity"));
           const diversity = Number.isFinite(rawDiversity) ? Math.min(0.7, Math.max(0.1, rawDiversity)) : 0.35;
+
+          const rawDiscovery = parseFloat(url.searchParams.get("discovery"));
+          const discovery = Number.isFinite(rawDiscovery) ? Math.min(1.0, Math.max(0.0, rawDiscovery)) : 0.5;
+          const creatorsParam = url.searchParams.get("creators");
+          const creatorsList = creatorsParam ? creatorsParam.split("|").map((s) => s.trim()).filter(Boolean).slice(0, 10) : [];
 
           // Rotate category selection deterministically by seed
           const eligibleCats = CANONICAL_CATEGORIES.filter((c) => !excludedSlugs.has(c.slug));
@@ -941,34 +986,83 @@ function createPartyManager(env) {
               catSql += ` AND id NOT IN (${seenIds.map(() => "?").join(",")})`;
               catParams.push(...seenIds);
             }
-            if (!isNaN(effectiveMinDur) && effectiveMinDur > 0) {
-              catSql += ` AND duration >= ?`;
-              catParams.push(effectiveMinDur);
+            if (discovery > 0.6 && creatorsList.length > 0) {
+              catSql += ` AND channel NOT IN (${creatorsList.map(() => "?").join(",")})`;
+              catParams.push(...creatorsList);
             }
-            if (!isNaN(effectiveMaxDur) && effectiveMaxDur > 0) {
-              catSql += ` AND duration <= ?`;
-              catParams.push(effectiveMaxDur);
+            if (durSql) {
+              catSql += ` AND ${durSql}`;
+            } else {
+              if (!isNaN(effectiveMinDur) && effectiveMinDur > 0) {
+                catSql += ` AND duration >= ?`;
+                catParams.push(effectiveMinDur);
+              }
+              if (!isNaN(effectiveMaxDur) && effectiveMaxDur > 0) {
+                catSql += ` AND duration > 0 AND duration <= ?`;
+                catParams.push(effectiveMaxDur);
+              }
             }
             catSql += ` ORDER BY quality DESC LIMIT ? OFFSET ?`;
             catParams.push(perCat, catOffset);
             return db.prepare(catSql).bind(...catParams);
           });
 
+          if (discovery < 0.4 && creatorsList.length > 0) {
+            const famWhere = [`channel IN (${creatorsList.map(() => "?").join(",")})`];
+            const famParams = [...creatorsList];
+            if (excludedSlugs.size > 0) {
+              const ex = Array.from(excludedSlugs).slice(0, 30);
+              famWhere.push(`category_slug NOT IN (${ex.map(() => "?").join(",")})`);
+              famParams.push(...ex);
+            }
+            if (seenIds.length > 0) {
+              famWhere.push(`id NOT IN (${seenIds.map(() => "?").join(",")})`);
+              famParams.push(...seenIds);
+            }
+            if (durSql) {
+              famWhere.push(durSql);
+            } else {
+              if (!isNaN(effectiveMinDur) && effectiveMinDur > 0) {
+                famWhere.push(`duration >= ?`);
+                famParams.push(effectiveMinDur);
+              }
+              if (!isNaN(effectiveMaxDur) && effectiveMaxDur > 0) {
+                famWhere.push(`duration > 0 AND duration <= ?`);
+                famParams.push(effectiveMaxDur);
+              }
+            }
+            const famOffset = (page - 1) * 8 + (seed % 4);
+            famParams.push(8, famOffset);
+            statements.unshift(
+              db.prepare(`SELECT ${FEED_COLS} FROM videos WHERE ${famWhere.join(" AND ")} ORDER BY quality DESC LIMIT ? OFFSET ?`).bind(...famParams)
+            );
+          }
+
           const batchResults = await db.batch(statements);
           const items = [];
+          const seenRowIds = new Set();
           for (const res of batchResults) {
             for (const row of res.results || []) {
+              if (!row || !row.id || seenRowIds.has(row.id)) continue;
+              seenRowIds.add(row.id);
               items.push(normalizeVideoRow(row));
             }
           }
 
           const hasMore = items.length >= 18;
-          return jsonResponse({
-            items,
-            page,
-            limit: items.length,
-            hasMore,
-          }, 200, 0);
+          const homeCacheAge = seenIds.length === 0 ? 300 : 0;
+          return jsonResponse(
+            {
+              items,
+              page,
+              limit: items.length,
+              hasMore,
+            },
+            200,
+            homeCacheAge,
+            homeCacheAge > 0 ? ctx : null,
+            homeCacheAge > 0 ? cacheKey : null
+          );
         }
 
         // Category Filtered Feed (Single canonical slug equality using idx_v_cat_qual_dur_id)
@@ -986,23 +1080,28 @@ function createPartyManager(env) {
           }
         }
 
-        const minDur = parseInt(url.searchParams.get("min_dur"), 10);
-        const maxDur = parseInt(url.searchParams.get("max_dur"), 10);
-        const rawDepth = parseFloat(url.searchParams.get("depth"));
-        const depth = Number.isFinite(rawDepth) ? Math.min(1.0, Math.max(0.0, rawDepth)) : 0.5;
-        const effectiveMinDur = (!isNaN(minDur) && minDur > 0)
-          ? minDur
-          : (depth >= 0.7 ? Math.round(1500 + (depth - 0.7) * 4000) : NaN);
-        const effectiveMaxDur = (!isNaN(maxDur) && maxDur > 0)
-          ? maxDur
-          : (depth <= 0.3 ? Math.round(1800 - (0.3 - depth) * 2000) : NaN);
-        if (!isNaN(effectiveMinDur) && effectiveMinDur > 0) {
-          whereClauses.push("duration >= ?");
-          params.push(effectiveMinDur);
-        }
-        if (!isNaN(effectiveMaxDur) && effectiveMaxDur > 0) {
-          whereClauses.push("duration <= ?");
-          params.push(effectiveMaxDur);
+        const durSql = buildDurationSql(url.searchParams.get("dur"), "duration");
+        if (durSql) {
+          whereClauses.push(durSql);
+        } else {
+          const minDur = parseInt(url.searchParams.get("min_dur"), 10);
+          const maxDur = parseInt(url.searchParams.get("max_dur"), 10);
+          const rawDepth = parseFloat(url.searchParams.get("depth"));
+          const depth = Number.isFinite(rawDepth) ? Math.min(1.0, Math.max(0.0, rawDepth)) : 0.5;
+          const effectiveMinDur = (!isNaN(minDur) && minDur > 0)
+            ? minDur
+            : (depth >= 0.7 ? Math.round(1500 + (depth - 0.7) * 4000) : NaN);
+          const effectiveMaxDur = (!isNaN(maxDur) && maxDur > 0)
+            ? maxDur
+            : (depth <= 0.3 ? Math.round(1800 - (0.3 - depth) * 2000) : NaN);
+          if (!isNaN(effectiveMinDur) && effectiveMinDur > 0) {
+            whereClauses.push("duration >= ?");
+            params.push(effectiveMinDur);
+          }
+          if (!isNaN(effectiveMaxDur) && effectiveMaxDur > 0) {
+            whereClauses.push("duration > 0 AND duration <= ?");
+            params.push(effectiveMaxDur);
+          }
         }
 
         const whereSql = `WHERE ${whereClauses.join(" AND ")}`;
@@ -1035,12 +1134,19 @@ function createPartyManager(env) {
           }
         }
 
-        return jsonResponse({
-          items,
-          page,
-          limit,
-          hasMore,
-        }, 200, 0);
+        const catCacheAge = !seenParam ? 300 : 0;
+        return jsonResponse(
+          {
+            items,
+            page,
+            limit,
+            hasMore,
+          },
+          200,
+          catCacheAge,
+          catCacheAge > 0 ? ctx : null,
+          catCacheAge > 0 ? cacheKey : null
+        );
       } catch (err) {
         return jsonResponse({ error: err.message, fallback: true, items: [] }, 200);
       }
@@ -1056,10 +1162,9 @@ function createPartyManager(env) {
       }
     }
 
-    // Favicon delivery: domain-aware ICO binary
+    // Favicon delivery: FMHY ICO binary
     if (cleanPathname === "/favicon.ico") {
-      const isFmhyHost = url.hostname.includes("fmhy");
-      const targetIco = isFmhyHost ? "/favicon-fmhy.ico" : "/favicon-suntube.ico";
+      const targetIco = "/favicon-fmhy.ico";
       const icoRes = await env.ASSETS.fetch(new Request(new URL(targetIco, request.url), request));
       return new Response(icoRes.body, {
         status: icoRes.status,
@@ -1089,8 +1194,8 @@ function createPartyManager(env) {
     }
 
     // HTML Page Serving & Rich Social Share Metadata (Discord / Twitter / iMessage / Telegram)
-    const isFmhy = url.hostname.includes("fmhy");
-    const brandName = isFmhy ? "fmhytube" : "suntube";
+    const isFmhy = true;
+    const brandName = "fmhytube";
 
     let videoId = "";
     if (pathname.startsWith("/v/")) {

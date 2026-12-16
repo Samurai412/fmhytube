@@ -198,8 +198,9 @@ const server = http.createServer(async (req, res) => {
           return;
         }
 
-        // Live JIT fetch if description is missing
-        if (!video.description || video.description.length < 15) {
+        // Live JIT fetch if description or real publish date is missing
+        const needsDate = !video.published || String(video.published).startsWith("2026-11-02");
+        if (!video.description || video.description.length < 15 || needsDate) {
           try {
             const ytRes = await fetch(`https://www.youtube.com/watch?v=${encodeURIComponent(id)}`, {
               headers: {
@@ -215,10 +216,20 @@ const server = http.createServer(async (req, res) => {
               const data = JSON.parse(jsonStr);
               const desc = data.videoDetails?.shortDescription || "";
               const realViews = Number(data.videoDetails?.viewCount) || video.views;
+              const realPublished =
+                data.microformat?.playerMicroformatRenderer?.publishDate ||
+                data.microformat?.playerMicroformatRenderer?.uploadDate ||
+                null;
 
-              if (desc) {
-                const newQ = computeQuality({ ...video, description: desc });
-                video = updateVideoMetadata(id, { description: desc, views: realViews, quality: newQ });
+              if (desc || realPublished || (realViews && realViews !== video.views)) {
+                const finalDesc = desc || video.description;
+                const newQ = computeQuality({ ...video, description: finalDesc });
+                video = updateVideoMetadata(id, {
+                  description: finalDesc,
+                  views: realViews,
+                  published: realPublished || video.published,
+                  quality: newQ,
+                });
               }
             }
           } catch (fetchErr) {
@@ -331,12 +342,18 @@ const server = http.createServer(async (req, res) => {
         const boosts = boostsParam ? boostsParam.split(",").map((s) => s.trim()).filter(Boolean) : [];
         const rawDiversity = parseFloat(urlObj.searchParams.get("diversity"));
         const diversity = Number.isFinite(rawDiversity) ? rawDiversity : 0.35;
+        const rawDiscovery = parseFloat(urlObj.searchParams.get("discovery"));
+        const discovery = Number.isFinite(rawDiscovery) ? rawDiscovery : 0.5;
+        const creatorsParam = urlObj.searchParams.get("creators") || "";
+        const creators = creatorsParam ? creatorsParam.split("|").map((s) => s.trim()).filter(Boolean).slice(0, 10) : [];
         const rawDepth = parseFloat(urlObj.searchParams.get("depth"));
         const depth = Number.isFinite(rawDepth) ? rawDepth : 0.5;
         const minDur = parseInt(urlObj.searchParams.get("min_dur"), 10);
         const maxDur = parseInt(urlObj.searchParams.get("max_dur"), 10);
+        const durParam = urlObj.searchParams.get("dur") || "";
+        const durBuckets = durParam ? durParam.split(",").map((s) => s.trim()).filter(Boolean) : [];
 
-        const result = getFeed({ area, q, channel, page, limit, seen, mutes, boosts, diversity, depth, minDur, maxDur });
+        const result = getFeed({ area, q, channel, page, limit, seen, mutes, boosts, diversity, discovery, creators, depth, minDur, maxDur, durBuckets });
         res.writeHead(200, {
           "content-type": "application/json; charset=utf-8",
           "access-control-allow-origin": "*",
@@ -745,7 +762,7 @@ ${transcriptContext}`;
       return;
     }
 
-    // Static Files
+    // Static Files & SPA Fallback
     const raw = decodeURIComponent(pathname);
     let rel = raw;
     if (rel.startsWith("/v/")) {
@@ -760,13 +777,28 @@ ${transcriptContext}`;
     } else {
       rel = rel.replace(/^\/+/, "");
     }
-    const file = path.resolve(ROOT, rel);
+    let file = path.resolve(ROOT, rel);
     if (!file.startsWith(ROOT)) {
       res.writeHead(403, { "content-type": "text/plain" }).end("forbidden");
       return;
     }
     fs.stat(file, (err, stat) => {
       if (err || !stat.isFile()) {
+        if (!pathname.startsWith("/api/") && !/\.(js|css|png|jpg|jpeg|ico|svg|woff2|json|map|webp|gif|txt|xml)$/i.test(rel)) {
+          file = path.resolve(ROOT, "index.html");
+          return fs.stat(file, (err2, stat2) => {
+            if (err2 || !stat2.isFile()) {
+              res.writeHead(404, { "content-type": "text/plain" }).end("not found: " + rel);
+              return;
+            }
+            res.writeHead(200, {
+              "content-type": TYPES[".html"] || "text/html; charset=utf-8",
+              "cache-control": "no-store",
+              "referrer-policy": "strict-origin-when-cross-origin",
+            });
+            fs.createReadStream(file).pipe(res);
+          });
+        }
         res.writeHead(404, { "content-type": "text/plain" }).end("not found: " + rel);
         return;
       }

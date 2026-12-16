@@ -11,8 +11,6 @@ const code = `const CHANNEL_AVATARS = ${json};
 if (typeof window !== "undefined") {
   window.CHANNEL_AVATARS = CHANNEL_AVATARS;
 }
-export { CHANNEL_AVATARS };
-export default CHANNEL_AVATARS;
 `;
 
 fs.writeFileSync(jsPath, code, 'utf8');

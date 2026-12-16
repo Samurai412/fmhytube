@@ -1,50 +1,71 @@
 <!doctype html>
-<html lang="en" data-theme="dark">
+<html lang="en" data-theme="dark" class="brand-fmhy">
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
     <meta name="referrer" content="strict-origin-when-cross-origin" />
     <base href="/" />
-    <title>suntube — Curated Video Directory</title>
+    <title>fmhytube — Curated Video Directory</title>
     <meta
       name="description"
       content="A distraction-free directory of long-form video essays, documentaries, and deep dives across curated creators."
     />
-    <link rel="icon" id="dynamic-favicon" type="image/x-icon" href="/favicon-suntube.ico" />
-    <link rel="icon" id="dynamic-favicon-png" type="image/png" sizes="32x32" href="/assets/icons/logo-sun.png" />
-    <link rel="shortcut icon" href="/favicon-suntube.ico" />
-    <link rel="apple-touch-icon" href="/assets/icons/logo-sun.png" />
+    <link rel="icon" id="dynamic-favicon" type="image/x-icon" href="/favicon-fmhy.ico" />
+    <link rel="icon" id="dynamic-favicon-png" type="image/png" sizes="32x32" href="/assets/icons/logo-fmhy.png" />
+    <link rel="shortcut icon" href="/favicon-fmhy.ico" />
+    <link rel="apple-touch-icon" href="/assets/icons/logo-fmhy.png" />
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link rel="preconnect" href="https://i.ytimg.com" crossorigin />
+    <link rel="preconnect" href="https://yt3.ggpht.com" crossorigin />
     <link href="https://fonts.googleapis.com/css2?family=Alegreya:wght@700;900&family=JetBrains+Mono:wght@400;500;600;700&family=Newsreader:ital,opsz,wght@0,6..72,500;0,6..72,600;1,6..72,500&family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap" rel="stylesheet" />
     <link rel="stylesheet" href="/styles.css" />
+    <link rel="stylesheet" href="/css/playlists.css" />
     <script>
       (function() {
-        var host = window.location.hostname || '';
         var search = window.location.search || '';
         var hash = window.location.hash || '';
-        var pathname = window.location.pathname || '';
-        var isFmhy = host.indexOf('fmhy') !== -1 || search.indexOf('brand=fmhy') !== -1 || hash.indexOf('brand=fmhy') !== -1;
+        var pathname = window.location.pathname || '/';
         var doc = document.documentElement;
 
-        if (isFmhy) {
-          doc.classList.add('brand-fmhy');
-          if (pathname.indexOf('/v/') === -1 && search.indexOf('v=') === -1) {
-            document.title = 'fmhytube — Curated Video Directory';
-          }
-          var fav = document.getElementById('dynamic-favicon');
-          if (fav) fav.href = '/favicon-fmhy.ico';
-          var favPng = document.getElementById('dynamic-favicon-png');
-          if (favPng) favPng.href = '/assets/icons/logo-fmhy.png';
-        } else {
-          doc.classList.add('brand-suntube');
-          if (pathname.indexOf('/v/') === -1 && search.indexOf('v=') === -1) {
-            document.title = 'suntube — Curated Video Directory';
-          }
+        doc.classList.add('brand-fmhy');
+        if (pathname.indexOf('/v/') === -1 && search.indexOf('v=') === -1) {
+          document.title = 'fmhytube — Curated Video Directory';
         }
 
         if (hash.indexOf('#/v/') === 0 || pathname.indexOf('/v/') === 0 || search.indexOf('v=') !== -1) {
           doc.classList.add('preload-watching');
+        }
+
+        // Early non-blocking /api/feed prefetch on default home route
+        var isHomeRoute = (pathname === '/' || pathname === '/index.html') &&
+          !search &&
+          hash.indexOf('#/v/') !== 0 &&
+          hash.indexOf('#/party') !== 0;
+        if (isHomeRoute && typeof fetch === 'function') {
+          try {
+            var raw = localStorage.getItem('suntube.state.v1') || localStorage.getItem('healtube.state.v2');
+            var st = raw ? JSON.parse(raw) : null;
+            var algo = (st && st.algorithm) || {};
+            var disc = typeof algo.discovery === 'number' ? algo.discovery : 0.5;
+            if (disc === 0.5) {
+              var seed = Math.floor(Math.random() * 16);
+              var url = '/api/feed?page=1&limit=48&seed=' + seed;
+              var mutes = algo.mutes ? Object.keys(algo.mutes).filter(function(k) { return algo.mutes[k]; }) : [];
+              if (mutes.length > 0) url += '&mutes=' + encodeURIComponent(mutes.join(','));
+              if (typeof algo.depth === 'number' && algo.depth !== 0.5) {
+                url += '&depth=' + encodeURIComponent(algo.depth);
+              }
+              var boosts = algo.boosts ? Object.keys(algo.boosts).filter(function(k) { return algo.boosts[k] && !(algo.mutes && algo.mutes[k]); }) : [];
+              if (boosts.length > 0) url += '&boosts=' + encodeURIComponent(boosts.slice(0, 6).join(','));
+              url += '&diversity=' + encodeURIComponent(typeof algo.diversity === 'number' ? algo.diversity : 0.35);
+              window.__EARLY_FEED__ = {
+                seed: seed,
+                url: url,
+                promise: fetch(url).then(function(r) { return r.ok ? r.json() : null; }).catch(function() { return null; })
+              };
+            }
+          } catch (_) {}
         }
       })();
     </script>
@@ -68,7 +89,7 @@
             <path d="M21 6H3V5h18v1zm0 5H3v1h18v-1zm0 6H3v1h18v-1z"></path>
           </svg>
         </button>
-        <a class="suntown-logo-wrap" href="#/" aria-label="Home">
+        <a class="suntown-logo-wrap" href="/" aria-label="Home">
           <span class="suntown-wordmark">
             <!-- FMHY Brand Variant -->
             <img class="brand-fmhy-badge" src="/assets/icons/logo-fmhy.png" alt="" aria-hidden="true" />
@@ -136,9 +157,19 @@
           </svg>
         </button>
 
-        <div class="user-avatar hide-mobile" title="Curated Directory Member">
-          <span>S</span>
-        </div>
+        <button type="button" id="btn-algorithm-top" class="btn-icon hide-mobile" aria-label="Settings" title="Settings &amp; Feed Studio">
+          <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <line x1="4" y1="21" x2="4" y2="14"></line>
+            <line x1="4" y1="10" x2="4" y2="3"></line>
+            <line x1="12" y1="21" x2="12" y2="12"></line>
+            <line x1="12" y1="8" x2="12" y2="3"></line>
+            <line x1="20" y1="21" x2="20" y2="16"></line>
+            <line x1="20" y1="12" x2="20" y2="3"></line>
+            <line x1="1" y1="14" x2="7" y2="14"></line>
+            <line x1="9" y1="8" x2="15" y2="8"></line>
+            <line x1="17" y1="16" x2="23" y2="16"></line>
+          </svg>
+        </button>
       </div>
     </header>
 
@@ -150,19 +181,25 @@
       <aside class="sidebar" id="sidebar">
         <div class="sidebar-group-label">Discover</div>
         <div class="sidebar-section">
-          <a href="#/" class="sidebar-item active" data-nav="home">
+          <a href="/" class="sidebar-item active" data-nav="home">
             <svg viewBox="0 0 24 24" width="20" height="20" fill="currentColor">
               <path d="M10 20v-6h4v6h5v-8h3L12 3 2 12h3v8z"></path>
             </svg>
             <span class="sidebar-label">Home</span>
           </a>
-          <a href="#/categories" class="sidebar-item" data-nav="categories" id="nav-categories">
+          <a href="/courses" class="sidebar-item" data-nav="courses" id="nav-courses">
+            <svg viewBox="0 0 24 24" width="20" height="20" fill="currentColor">
+              <path d="M12 3L1 9l4 2.18v6L12 21l7-3.82v-6l2-1.09V17h2V9L12 3zm6.82 6L12 12.72 5.18 9 12 5.28 18.82 9zM17 15.99l-5 2.73-5-2.73v-3.72L12 15l5-2.73v3.72z"></path>
+            </svg>
+            <span class="sidebar-label">Courses</span>
+          </a>
+          <a href="/categories" class="sidebar-item" data-nav="categories" id="nav-categories">
             <svg viewBox="0 0 24 24" width="20" height="20" fill="currentColor">
               <path d="M4 6H2v14c0 1.1.9 2 2 2h14v-2H4V6zm16-4H8c-1.1 0-2 .9-2 2v12c0 1.1.9 2 2 2h12c1.1 0 2-.9 2-2V4c0-1.1-.9-2-2-2zm0 14H8V4h12v12z"/>
             </svg>
             <span class="sidebar-label">Categories</span>
           </a>
-          <a href="#/channels" class="sidebar-item" data-nav="channels" id="nav-channels">
+          <a href="/channels" class="sidebar-item" data-nav="channels" id="nav-channels">
             <svg viewBox="0 0 24 24" width="20" height="20" fill="currentColor">
               <path d="M20 8H4V6h16v2zm-2-6H6v2h12V2zm4 10v8c0 1.1-.9 2-2 2H4c-1.1 0-2-.9-2-2v-8c0-1.1.9-2 2-2h16c1.1 0 2 .9 2 2zm-6 4l-6-3.5v7l6-3.5z"/>
             </svg>
@@ -173,27 +210,40 @@
         <div class="sidebar-divider"></div>
         <div class="sidebar-group-label">Library</div>
         <div class="sidebar-section">
-          <a href="#/studied" class="sidebar-item" data-nav="studied" id="nav-studied">
+          <a href="/studied" class="sidebar-item" data-nav="studied" id="nav-studied">
             <svg viewBox="0 0 24 24" width="20" height="20" fill="currentColor">
               <path d="M19 3H5c-1.1 0-2 .9-2 2v14c0 1.1.9 2 2 2h14c1.1 0 2-.9 2-2V5c0-1.1-.9-2-2-2zm-5 14H7v-2h7v2zm3-4H7v-2h10v2zm0-4H7V7h10v2z"/>
             </svg>
             <span class="sidebar-label">Studied</span>
             <span class="sidebar-badge" id="studied-count" hidden>0</span>
           </a>
-          <a href="#/later" class="sidebar-item" data-nav="later">
+          <a href="/later" class="sidebar-item" data-nav="later">
             <svg viewBox="0 0 24 24" width="20" height="20" fill="currentColor">
               <path d="M12 2C6.5 2 2 6.5 2 12s4.5 10 10 10 10-4.5 10-10S17.5 2 12 2zm4.2 14.2L11 13V7h1.5v5.2l4.5 2.7-.8 1.3z"></path>
             </svg>
             <span class="sidebar-label">Watch Later</span>
             <span class="sidebar-badge" id="later-count" hidden>0</span>
           </a>
-          <a href="#/liked" class="sidebar-item" data-nav="liked">
+          <a href="/playlists" class="sidebar-item" data-nav="playlists" id="nav-playlists">
+            <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <line x1="8" y1="6" x2="21" y2="6"></line>
+              <line x1="8" y1="12" x2="21" y2="12"></line>
+              <line x1="8" y1="18" x2="17" y2="18"></line>
+              <path d="M3 6h.01"></path>
+              <path d="M3 12h.01"></path>
+              <path d="M3 18h.01"></path>
+            </svg>
+            <span class="sidebar-label">Playlists</span>
+            <span class="sidebar-badge" id="playlists-count" hidden>0</span>
+          </a>
+          <div class="sidebar-playlists-list" id="sidebar-playlists-list"></div>
+          <a href="/liked" class="sidebar-item" data-nav="liked">
             <svg viewBox="0 0 24 24" width="20" height="20" fill="currentColor">
               <path d="M1 21h4V9H1v12zm22-11c0-1.1-.9-2-2-2h-6.31l.95-4.57.03-.32c0-.41-.17-.79-.44-1.06L14.17 1 7.59 7.59C7.22 7.95 7 8.45 7 9v10c0 1.1.9 2 2 2h9c.83 0 1.54-.5 1.84-1.22l3.02-7.05c.09-.23.14-.47.14-.73v-2z"></path>
             </svg>
             <span class="sidebar-label">Liked Videos</span>
           </a>
-          <a href="#/history" class="sidebar-item" data-nav="history">
+          <a href="/history" class="sidebar-item" data-nav="history">
             <svg viewBox="0 0 24 24" width="20" height="20" fill="currentColor">
               <path d="M13 3a9 9 0 00-9 9H1l3.89 3.89.07.14L9 12H6c0-3.87 3.13-7 7-7s7 3.13 7 7-3.13 7-7 7c-1.93 0-3.68-.79-4.94-2.06l-1.42 1.42A8.954 8.954 0 0013 21a9 9 0 000-18zm-1 5v5l4.28 2.54.72-1.21-3.5-2.08V8H12z"></path>
             </svg>
@@ -204,7 +254,7 @@
         <div class="sidebar-divider"></div>
         <div class="sidebar-group-label">Tools &amp; Community</div>
         <div class="sidebar-section">
-          <a href="#/party" class="sidebar-item" data-nav="party" id="nav-party">
+          <a href="/party" class="sidebar-item" data-nav="party" id="nav-party">
             <svg viewBox="0 0 24 24" width="20" height="20" fill="currentColor">
               <path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"></path>
               <circle cx="9" cy="7" r="4"></circle>
@@ -277,36 +327,112 @@
 
       <!-- Main Container -->
       <main class="content-container">
-        <!-- Sticky Category Filter Chips -->
-        <div class="chips-bar-wrapper" id="chips-wrapper">
-          <button class="chip-scroll-btn chip-scroll-left" id="chip-scroll-left" aria-label="Scroll categories left">
-            <svg viewBox="0 0 24 24" width="16" height="16" fill="currentColor"><path d="M15.41 7.41L14 6l-6 6 6 6 1.41-1.41L10.83 12z"/></svg>
-          </button>
-          <nav class="chips-bar" id="category-chips" aria-label="Video categories">
-            <!-- Dynamically rendered -->
-          </nav>
-          <button class="chip-scroll-btn chip-scroll-right" id="chip-scroll-right" aria-label="Scroll categories right">
-            <svg viewBox="0 0 24 24" width="16" height="16" fill="currentColor"><path d="M10 6L8.59 7.41 13.17 12l-4.58 4.59L10 18l6-6z"/></svg>
-          </button>
-          <div class="runtime-filter-pill" title="Filter by video length">
-            <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-              <circle cx="12" cy="12" r="10"></circle>
-              <polyline points="12 6 12 12 16 14"></polyline>
-            </svg>
-            <select id="runtime-filter" aria-label="Filter by duration">
-              <option value="">Any Length</option>
-              <option value="quick">&lt; 20m (Quick)</option>
-              <option value="medium">20–45m</option>
-              <option value="long">45–90m (Deep)</option>
-              <option value="epic">90m+ (Epic)</option>
-            </select>
+        <!-- Floating Bottom Discovery Dock / Island -->
+        <div class="chips-bar-wrapper discovery-dock" id="chips-wrapper" role="region" aria-label="Feed filters">
+          <div class="dock-segment dock-topic-wrap">
+            <button
+              type="button"
+              id="topic-dock-btn"
+              class="dock-btn"
+              aria-haspopup="dialog"
+              aria-expanded="false"
+              aria-controls="topic-popover"
+              title="Filter by topic"
+            >
+              <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <rect x="3" y="3" width="7" height="7" rx="1"></rect>
+                <rect x="14" y="3" width="7" height="7" rx="1"></rect>
+                <rect x="3" y="14" width="7" height="7" rx="1"></rect>
+                <rect x="14" y="14" width="7" height="7" rx="1"></rect>
+              </svg>
+              <span class="dock-btn-label" id="topic-dock-label">All Topics</span>
+              <svg class="dock-chevron" viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <polyline points="6 15 12 9 18 15"></polyline>
+              </svg>
+            </button>
+            <div class="dock-popover topic-popover" id="topic-popover" role="dialog" aria-label="Filter by topic" hidden>
+              <div class="runtime-popover-header">
+                <span>Topics</span>
+                <button type="button" id="btn-topic-clear" class="runtime-clear-btn" hidden>Clear</button>
+              </div>
+              <nav class="chips-bar topic-grid" id="category-chips" aria-label="Video categories">
+                <!-- Dynamically rendered -->
+              </nav>
+            </div>
           </div>
-          <button type="button" class="mobile-runtime-btn" id="btn-mobile-runtime-filter" aria-label="Filter by video length" aria-haspopup="true" aria-expanded="false" title="Filter by video length">
-            <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-              <circle cx="12" cy="12" r="10"></circle>
-              <polyline points="12 6 12 12 16 14"></polyline>
+
+          <span class="dock-divider" aria-hidden="true"></span>
+
+          <div class="dock-segment runtime-filter-wrap">
+            <button
+              type="button"
+              id="runtime-filter-btn"
+              class="dock-btn runtime-filter-pill"
+              aria-haspopup="dialog"
+              aria-expanded="false"
+              aria-controls="runtime-popover"
+              title="Filter by video length"
+            >
+              <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <circle cx="12" cy="12" r="10"></circle>
+                <polyline points="12 6 12 12 16 14"></polyline>
+              </svg>
+              <span class="dock-btn-label" id="runtime-filter-label">Any Length</span>
+              <svg class="dock-chevron runtime-chevron" viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <polyline points="6 15 12 9 18 15"></polyline>
+              </svg>
+            </button>
+            <div class="dock-popover runtime-popover" id="runtime-popover" role="dialog" aria-label="Filter by video length" hidden>
+              <div class="runtime-popover-header">
+                <span>Video Length</span>
+                <button type="button" id="btn-runtime-clear" class="runtime-clear-btn" hidden>Clear</button>
+              </div>
+              <div class="runtime-chip-grid" id="runtime-chip-grid">
+                <button type="button" class="runtime-chip" data-runtime="under10" aria-pressed="false">&lt; 10m</button>
+                <button type="button" class="runtime-chip" data-runtime="10_20" aria-pressed="false">10–20m</button>
+                <button type="button" class="runtime-chip" data-runtime="20_45" aria-pressed="false">20–45m</button>
+                <button type="button" class="runtime-chip" data-runtime="45_90" aria-pressed="false">45–90m</button>
+                <button type="button" class="runtime-chip" data-runtime="90plus" aria-pressed="false">90m+</button>
+              </div>
+              <div class="runtime-range-section" data-runtime-slider="desktop">
+                <div class="runtime-range-header">
+                  <span>Custom Range</span>
+                  <span class="runtime-range-readout" id="runtime-range-readout">Any</span>
+                </div>
+                <div class="runtime-dual-slider">
+                  <div class="runtime-slider-track">
+                    <div class="runtime-slider-fill" id="runtime-slider-fill"></div>
+                  </div>
+                  <input type="range" id="runtime-slider-min" class="runtime-range-input runtime-range-input--min" min="0" max="180" step="5" value="0" aria-label="Minimum video duration in minutes" />
+                  <input type="range" id="runtime-slider-max" class="runtime-range-input runtime-range-input--max" min="0" max="180" step="5" value="180" aria-label="Maximum video duration in minutes" />
+                </div>
+                <div class="runtime-range-scale" aria-hidden="true">
+                  <span>0m</span><span>1h</span><span>2h</span><span>3h+</span>
+                </div>
+                <div class="runtime-save-row" id="runtime-save-row" hidden>
+                  <button type="button" id="btn-runtime-save" class="runtime-save-btn">
+                    <svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                      <line x1="12" y1="5" x2="12" y2="19"></line>
+                      <line x1="5" y1="12" x2="19" y2="12"></line>
+                    </svg>
+                    <span class="runtime-save-label">Save as pill</span>
+                  </button>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <span class="dock-divider" aria-hidden="true"></span>
+
+          <button type="button" id="btn-dock-shuffle" class="dock-btn dock-btn--shuffle" title="Shuffle feed">
+            <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <polyline points="16 3 21 3 21 8"></polyline>
+              <line x1="4" y1="20" x2="21" y2="3"></line>
+              <polyline points="21 16 21 21 16 21"></polyline>
+              <line x1="15" y1="15" x2="21" y2="21"></line>
+              <line x1="4" y1="4" x2="9" y2="9"></line>
             </svg>
-            <span class="mobile-runtime-dot" id="mobile-runtime-dot" hidden></span>
+            <span class="dock-shuffle-label">Shuffle</span>
           </button>
         </div>
 
@@ -317,12 +443,38 @@
             <span>Video Length</span>
             <button type="button" class="runtime-sheet-close" id="btn-close-runtime-sheet" aria-label="Close">×</button>
           </div>
-          <div class="runtime-sheet-options">
-            <button type="button" class="runtime-sheet-opt active" data-runtime="">Any Length</button>
-            <button type="button" class="runtime-sheet-opt" data-runtime="quick">&lt; 20m (Quick)</button>
-            <button type="button" class="runtime-sheet-opt" data-runtime="medium">20–45m</button>
-            <button type="button" class="runtime-sheet-opt" data-runtime="long">45–90m (Deep)</button>
-            <button type="button" class="runtime-sheet-opt" data-runtime="epic">90m+ (Epic)</button>
+          <div class="runtime-sheet-options" id="runtime-sheet-options">
+            <button type="button" class="runtime-sheet-opt active" data-runtime="" aria-pressed="true">Any Length</button>
+            <button type="button" class="runtime-sheet-opt" data-runtime="under10" aria-pressed="false">&lt; 10m</button>
+            <button type="button" class="runtime-sheet-opt" data-runtime="10_20" aria-pressed="false">10–20m</button>
+            <button type="button" class="runtime-sheet-opt" data-runtime="20_45" aria-pressed="false">20–45m</button>
+            <button type="button" class="runtime-sheet-opt" data-runtime="45_90" aria-pressed="false">45–90m</button>
+            <button type="button" class="runtime-sheet-opt" data-runtime="90plus" aria-pressed="false">90m+</button>
+          </div>
+          <div class="runtime-range-section runtime-range-section--sheet" data-runtime-slider="mobile">
+            <div class="runtime-range-header">
+              <span>Custom Range</span>
+              <span class="runtime-range-readout" id="mobile-runtime-range-readout">Any</span>
+            </div>
+            <div class="runtime-dual-slider">
+              <div class="runtime-slider-track">
+                <div class="runtime-slider-fill" id="mobile-runtime-slider-fill"></div>
+              </div>
+              <input type="range" id="mobile-runtime-slider-min" class="runtime-range-input runtime-range-input--min" min="0" max="180" step="5" value="0" aria-label="Minimum video duration in minutes" />
+              <input type="range" id="mobile-runtime-slider-max" class="runtime-range-input runtime-range-input--max" min="0" max="180" step="5" value="180" aria-label="Maximum video duration in minutes" />
+            </div>
+            <div class="runtime-range-scale" aria-hidden="true">
+              <span>0m</span><span>1h</span><span>2h</span><span>3h+</span>
+            </div>
+            <div class="runtime-save-row" id="mobile-runtime-save-row" hidden>
+              <button type="button" id="btn-mobile-runtime-save" class="runtime-save-btn">
+                <svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <line x1="12" y1="5" x2="12" y2="19"></line>
+                  <line x1="5" y1="12" x2="19" y2="12"></line>
+                </svg>
+                <span class="runtime-save-label">Save as pill</span>
+              </button>
+            </div>
           </div>
         </div>
 
@@ -441,6 +593,16 @@
                       </svg>
                       <span>Watch Later</span>
                     </button>
+                    <button class="btn-pill" id="watch-btn-playlist" data-action="playlist-popover" title="Save to playlist">
+                      <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                        <line x1="4" y1="6" x2="14" y2="6"></line>
+                        <line x1="4" y1="12" x2="14" y2="12"></line>
+                        <line x1="4" y1="18" x2="10" y2="18"></line>
+                        <line x1="18" y1="14" x2="18" y2="20"></line>
+                        <line x1="15" y1="17" x2="21" y2="17"></line>
+                      </svg>
+                      <span>Save</span>
+                    </button>
                     <button class="btn-pill" id="watch-btn-share" data-action="share">
                       <svg viewBox="0 0 24 24" width="18" height="18" fill="currentColor">
                         <path d="M14 9V5l7 7-7 7v-4.1c-5 0-8.5 1.6-11 5.1 1-5 4-10 11-11z"></path>
@@ -497,133 +659,114 @@
 
             <!-- Right Studio Stage: Study Scratchpad & Recommended -->
             <div class="watch-studio-panel">
+              <!-- Pinned Playlist Mini-Strip -->
+              <div class="watch-playlist-strip" id="watch-playlist-strip" hidden></div>
               <!-- Studio Tabs Header -->
               <div class="studio-tabs">
                 <button class="studio-tab-btn active" id="tab-btn-scratchpad" data-tab="scratchpad">
-                  <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                  <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
                     <path d="M11 4H4a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7"></path>
                     <path d="M18.5 2.5a2.121 2.121 0 0 1 3 3L12 15l-4 1 1-4 9.5-9.5z"></path>
                   </svg>
-                  <span>Study Scratchpad</span>
+                  <span>Notes</span>
                   <span class="notes-indicator-dot" id="notes-indicator" hidden></span>
                 </button>
                 <button class="studio-tab-btn" id="tab-btn-related" data-tab="related">
-                  <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                  <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
                     <rect x="2" y="2" width="20" height="20" rx="2" ry="2"></rect>
                     <line x1="7" y1="2" x2="7" y2="22"></line>
                     <line x1="17" y1="2" x2="17" y2="22"></line>
                     <line x1="2" y1="12" x2="22" y2="12"></line>
                   </svg>
-                  <span>Recommended</span>
+                  <span>Up Next</span>
+                </button>
+                <button class="studio-tab-btn" id="tab-btn-playlist" data-tab="playlist" hidden>
+                  <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                    <line x1="8" y1="6" x2="21" y2="6"></line>
+                    <line x1="8" y1="12" x2="21" y2="12"></line>
+                    <line x1="8" y1="18" x2="17" y2="18"></line>
+                    <path d="M3 6h.01"></path>
+                    <path d="M3 12h.01"></path>
+                    <path d="M3 18h.01"></path>
+                  </svg>
+                  <span>Queue</span>
                 </button>
                 <button class="studio-tab-btn" id="tab-btn-party" data-tab="party">
-                  <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                  <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
                     <path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"></path>
                     <circle cx="9" cy="7" r="4"></circle>
                     <path d="M23 21v-2a4 4 0 0 0-3-3.87"></path>
                     <path d="M16 3.13a4 4 0 0 1 0 7.75"></path>
                   </svg>
-                  <span>Watch Party</span>
+                  <span>Party</span>
                   <span class="party-live-badge" id="party-tab-badge" hidden>LIVE</span>
                 </button>
               </div>
 
               <!-- Tab Content: Scratchpad (Obsidian Live Markdown) -->
               <div class="studio-tab-content" id="tab-content-scratchpad">
-                <div class="scratchpad-header">
-                  <div class="scratchpad-header-left">
-                    <span class="scratchpad-title">Study Notes</span>
-                    <span class="scratchpad-autosave-status" id="scratchpad-save-status">Saved</span>
-                  </div>
-
-                  <div class="scratchpad-header-meta">
-                    <!-- Obsidian View Mode Switcher -->
-                    <div class="sp-mode-switch" role="tablist" aria-label="Editor View">
-                      <button type="button" class="sp-switch-btn active" id="sp-tab-live" data-mode="live" title="Preview rendered notes (Ctrl+E)">
-                        <svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2"><path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"></path><circle cx="12" cy="12" r="3"></circle></svg>
-                        <span>Preview</span>
+                <!-- Unified Top Formatting & Action Bar -->
+                <div class="scratchpad-toolbar" id="scratchpad-toolbar" role="toolbar" aria-label="Markdown formatting">
+                  <div class="scratchpad-toolbar-left">
+                    <div class="toolbar-group">
+                      <button type="button" class="tb-btn" data-action="bold" title="Bold (Ctrl+B)">
+                        <strong>B</strong>
                       </button>
-                      <button type="button" class="sp-switch-btn" id="sp-tab-source" data-mode="source" title="Write markdown notes (Ctrl+E)">
-                        <svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2"><path d="M11 4H4a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7"></path><path d="M18.5 2.5a2.121 2.121 0 0 1 3 3L12 15l-4 1 1-4 9.5-9.5z"></path></svg>
-                        <span>Write</span>
+                      <button type="button" class="tb-btn" data-action="italic" title="Italic (Ctrl+I)">
+                        <em>I</em>
+                      </button>
+                      <button type="button" class="tb-btn" data-action="h1" title="Heading 1 (# )">
+                        <span>H1</span>
+                      </button>
+                      <button type="button" class="tb-btn" data-action="h2" title="Heading 2 (## )">
+                        <span>H2</span>
                       </button>
                     </div>
-
-                    <button type="button" class="btn-micro" id="btn-export-notes" title="Copy notes as formatted Markdown">
-                      <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path><polyline points="7 10 12 15 17 10"></polyline><line x1="12" y1="15" x2="12" y2="3"></line></svg>
-                      <span>Export</span>
+                    <div class="toolbar-sep"></div>
+                    <div class="toolbar-group">
+                      <button type="button" class="tb-btn" data-action="task" title="Checklist (- [ ])">
+                        <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="18" height="18" rx="2"></rect><polyline points="9 11 12 14 20 6"></polyline></svg>
+                      </button>
+                      <button type="button" class="tb-btn" data-action="bullet" title="Bullet List (- )">
+                        <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2"><line x1="8" y1="6" x2="21" y2="6"></line><line x1="8" y1="12" x2="21" y2="12"></line><line x1="8" y1="18" x2="21" y2="18"></line><circle cx="4" cy="6" r="1.5" fill="currentColor"></circle><circle cx="4" cy="12" r="1.5" fill="currentColor"></circle><circle cx="4" cy="18" r="1.5" fill="currentColor"></circle></svg>
+                      </button>
+                      <button type="button" class="tb-btn" data-action="quote" title="Quote (> )">
+                        <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 21c3 0 7-1 7-8V5c0-1.25-.756-2.017-2-2H4c-1.25 0-2 .75-2 1.972V11c0 1.25.75 2 2 2 1 0 1 0 1 1v1c0 1-1 2-2 2s-1 .008-1 1.031V20c0 1 0 1 1 1z"></path><path d="M15 21c3 0 7-1 7-8V5c0-1.25-.757-2.017-2-2h-4c-1.25 0-2 .75-2 1.972V11c0 1.25.75 2 2 2 1 0 1 0 1 1v1c0 1-1 2-2 2s-1 .008-1 1.031V20c0 1 0 1 1 1z"></path></svg>
+                      </button>
+                      <button type="button" class="tb-btn" data-action="code" title="Code">
+                        <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2"><polyline points="16 18 22 12 16 6"></polyline><polyline points="8 6 2 12 8 18"></polyline></svg>
+                      </button>
+                    </div>
+                    <div class="toolbar-sep"></div>
+                    <button type="button" class="tb-btn tb-btn-timestamp" id="btn-insert-timestamp" title="Insert current playback timestamp">
+                      <svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"></circle><polyline points="12 6 12 12 16 14"></polyline></svg>
+                      <span>Time</span>
                     </button>
+                  </div>
 
-                    <button type="button" class="btn-micro btn-micro-danger" id="btn-delete-notes" title="Clear notes for this video">
+                  <div class="scratchpad-toolbar-right">
+                    <span class="scratchpad-autosave-status" id="scratchpad-save-status"></span>
+                    <button type="button" class="btn-micro" id="btn-export-notes" title="Copy notes as formatted Markdown" aria-label="Export notes">
+                      <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path><polyline points="7 10 12 15 17 10"></polyline><line x1="12" y1="15" x2="12" y2="3"></line></svg>
+                    </button>
+                    <button type="button" class="btn-micro btn-micro-danger" id="btn-delete-notes" title="Clear notes for this video" aria-label="Clear notes">
                       <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2"><polyline points="3 6 5 6 21 6"></polyline><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"></path></svg>
                     </button>
                   </div>
                 </div>
 
-                <!-- Markdown Formatting Toolbar -->
-                <div class="scratchpad-toolbar" id="scratchpad-toolbar" role="toolbar" aria-label="Markdown formatting">
-                  <div class="toolbar-group">
-                    <button type="button" class="tb-btn" data-action="bold" title="Bold (Ctrl+B)">
-                      <strong>B</strong>
-                    </button>
-                    <button type="button" class="tb-btn" data-action="italic" title="Italic (Ctrl+I)">
-                      <em>I</em>
-                    </button>
-                    <button type="button" class="tb-btn" data-action="h1" title="Heading 1 (# )">
-                      <span>H1</span>
-                    </button>
-                    <button type="button" class="tb-btn" data-action="h2" title="Heading 2 (## )">
-                      <span>H2</span>
-                    </button>
-                  </div>
-                  <div class="toolbar-sep"></div>
-                  <div class="toolbar-group">
-                    <button type="button" class="tb-btn" data-action="task" title="Checklist (- [ ])">
-                      <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="18" height="18" rx="2"></rect><polyline points="9 11 12 14 20 6"></polyline></svg>
-                    </button>
-                    <button type="button" class="tb-btn" data-action="bullet" title="Bullet List (- )">
-                      <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2"><line x1="8" y1="6" x2="21" y2="6"></line><line x1="8" y1="12" x2="21" y2="12"></line><line x1="8" y1="18" x2="21" y2="18"></line><circle cx="4" cy="6" r="1.5" fill="currentColor"></circle><circle cx="4" cy="12" r="1.5" fill="currentColor"></circle><circle cx="4" cy="18" r="1.5" fill="currentColor"></circle></svg>
-                    </button>
-                    <button type="button" class="tb-btn" data-action="quote" title="Quote (> )">
-                      <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 21c3 0 7-1 7-8V5c0-1.25-.756-2.017-2-2H4c-1.25 0-2 .75-2 1.972V11c0 1.25.75 2 2 2 1 0 1 0 1 1v1c0 1-1 2-2 2s-1 .008-1 1.031V20c0 1 0 1 1 1z"></path><path d="M15 21c3 0 7-1 7-8V5c0-1.25-.757-2.017-2-2h-4c-1.25 0-2 .75-2 1.972V11c0 1.25.75 2 2 2 1 0 1 0 1 1v1c0 1-1 2-2 2s-1 .008-1 1.031V20c0 1 0 1 1 1z"></path></svg>
-                    </button>
-                    <button type="button" class="tb-btn" data-action="code" title="Code block">
-                      <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2"><polyline points="16 18 22 12 16 6"></polyline><polyline points="8 6 2 12 8 18"></polyline></svg>
-                    </button>
-                  </div>
-                  <div class="toolbar-sep"></div>
-                  <div class="toolbar-group">
-                    <button type="button" class="tb-btn tb-btn-timestamp" id="btn-insert-timestamp" title="Insert current playback timestamp into notes">
-                      <svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"></circle><polyline points="12 6 12 12 16 14"></polyline></svg>
-                      <span>+ Timestamp</span>
-                    </button>
-                  </div>
-                </div>
-
-                <!-- Single Obsidian Canvas Surface (Unified WYSIWYG) -->
+                <!-- Single Unified Obsidian Live Preview Surface -->
                 <div class="scratchpad-editor-wrap" id="scratchpad-editor-wrap">
-                  <!-- Live WYSIWYG Document Editor -->
                   <div
                     id="scratchpad-live-canvas"
                     class="scratchpad-live-canvas"
-                    tabindex="0"
-                    spellcheck="false"
-                    data-placeholder="Start taking notes... Type # for headings, - [ ] for checklists, **bold**, or click + Timestamp"
+                    spellcheck="true"
                   ></div>
-
-                  <!-- Raw Source Textarea (for Source Mode toggle) -->
-                  <textarea
-                    id="scratchpad-source-area"
-                    class="scratchpad-source-area"
-                    placeholder="Type markdown source..."
-                    spellcheck="false"
-                    style="display: none;"
-                  ></textarea>
                 </div>
 
                 <div class="scratchpad-footer">
                   <div class="scratchpad-footer-left">
-                    <span class="scratchpad-hint"><kbd>Ctrl+B</kbd> Bold • <kbd>Tab</kbd> Indent • Interactive checkboxes &amp; timestamps</span>
+                    <span class="scratchpad-hint">Type <code>#</code> heading · <code>- [ ]</code> task · <code>**bold**</code> · <code>[00:00]</code></span>
                   </div>
                   <span id="scratchpad-word-count">0 words</span>
                 </div>
@@ -633,6 +776,9 @@
               <div class="studio-tab-content" id="tab-content-related" hidden>
                 <div class="watch-related-list" id="watch-related-list"></div>
               </div>
+
+              <!-- Tab Content: Playlist Queue -->
+              <div class="studio-tab-content" id="tab-content-playlist" hidden></div>
 
               <!-- Tab Content: Watch Party -->
               <div class="studio-tab-content party-tab-content" id="tab-content-party" hidden>
@@ -779,119 +925,188 @@
     <!-- Personal Algorithm Tuning & Visualization Modal -->
     <div class="modal" id="algorithm-modal" hidden>
       <div class="modal-card modal-card--algorithm settings-on-features" role="dialog" aria-modal="true" aria-label="Settings">
-        <button class="modal-close" id="btn-close-algorithm" data-action="close-algorithm" aria-label="Close">×</button>
-        <div class="algo-modal-header">
-          <div class="algo-badge">100% Client-Side • Zero Telemetry</div>
-          <h2>Settings</h2>
-          <p class="algo-subtitle">Transparent mathematical weights calculated directly inside your browser. Inspect your current taste profile and tune how your feed explores.</p>
+        <div class="settings-modal-header">
+          <div>
+            <span class="settings-modal-eyebrow">Preferences &amp; Feed Studio</span>
+            <h2>Settings</h2>
+          </div>
+          <button class="modal-close" id="btn-close-algorithm" data-action="close-algorithm" aria-label="Close">
+            <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M18 6L6 18M6 6l12 12"/></svg>
+          </button>
         </div>
 
-        <div class="algo-tabs">
-          <button type="button" class="algo-tab-btn active" data-tab="features">Features</button>
-          <button type="button" class="algo-tab-btn" data-tab="visualize">Taste Breakdown</button>
-          <button type="button" class="algo-tab-btn" data-tab="tune">Tuning Sliders</button>
-          <button type="button" class="algo-tab-btn" data-tab="categories">Category Boosts</button>
+        <div class="algo-tabs" role="tablist">
+          <button type="button" class="algo-tab-btn active" data-tab="features" role="tab">
+            <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="4" y1="21" x2="4" y2="14"/><line x1="4" y1="10" x2="4" y2="3"/><line x1="12" y1="21" x2="12" y2="12"/><line x1="12" y1="8" x2="12" y2="3"/><line x1="20" y1="21" x2="20" y2="16"/><line x1="20" y1="12" x2="20" y2="3"/><line x1="1" y1="14" x2="7" y2="14"/><line x1="9" y1="8" x2="15" y2="8"/><line x1="17" y1="16" x2="23" y2="16"/></svg>
+            <span>Watching &amp; Data</span>
+          </button>
+          <button type="button" class="algo-tab-btn" data-tab="visualize" role="tab">
+            <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21.21 15.89A10 10 0 1 1 8 2.83"/><path d="M22 12A10 10 0 0 0 12 2v10z"/></svg>
+            <span>Your Taste</span>
+          </button>
+          <button type="button" class="algo-tab-btn" data-tab="tune" role="tab">
+            <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
+            <span>Feed Vibe</span>
+          </button>
+          <button type="button" class="algo-tab-btn" data-tab="categories" role="tab">
+            <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/></svg>
+            <span>Category Boosts</span>
+          </button>
         </div>
 
-        <!-- Tab 0: Feature switches -->
-        <div class="algo-tab-pane" id="pane-algo-features">
-          <p class="algo-slider-desc">Choose which community services fmhytube may contact. Requests include YouTube video IDs and, like any web request, your IP address. Your choices are saved only in this browser.</p>
-          <label class="settings-row" for="setting-sponsorblock">
-            <span class="settings-row-text">
-              <span class="settings-row-title" id="setting-sponsorblock-title">Skip sponsors (SponsorBlock)</span>
-              <span class="settings-row-desc" id="setting-sponsorblock-desc">Skips sponsor, self-promo, interaction, intro and outro segments while you watch. Sends the ID of the video you play to sponsor.ajay.app.</span>
-            </span>
-            <input type="checkbox" class="settings-switch" id="setting-sponsorblock" role="switch" aria-labelledby="setting-sponsorblock-title" aria-describedby="setting-sponsorblock-desc" />
-          </label>
-          <label class="settings-row" for="setting-dearrow">
-            <span class="settings-row-text">
-              <span class="settings-row-title" id="setting-dearrow-title">Clean titles &amp; thumbnails (DeArrow)</span>
-              <span class="settings-row-desc" id="setting-dearrow-desc">Swaps clickbait titles and thumbnails for community-made ones. Sends the IDs of the videos shown on screen, not only the ones you play, to sponsor.ajay.app and dearrow-thumb.ajay.app. Titles already fetched stay cached in this browser.</span>
-            </span>
-            <input type="checkbox" class="settings-switch" id="setting-dearrow" role="switch" aria-labelledby="setting-dearrow-title" aria-describedby="setting-dearrow-desc" />
-          </label>
-          <label class="settings-row" for="setting-returndislike">
-            <span class="settings-row-text">
-              <span class="settings-row-title" id="setting-returndislike-title">Show dislike counts (Return YouTube Dislike)</span>
-              <span class="settings-row-desc" id="setting-returndislike-desc">Shows estimated likes and dislikes next to the Like button on the watch page, from the community-run Return YouTube Dislike service. Sends the ID of the video you play to returnyoutubedislikeapi.com. The numbers are estimates, not YouTube's own.</span>
-            </span>
-            <input type="checkbox" class="settings-switch" id="setting-returndislike" role="switch" aria-labelledby="setting-returndislike-title" aria-describedby="setting-returndislike-desc" />
-          </label>
-          <div class="settings-row settings-row--data">
-            <span class="settings-row-text">
-              <span class="settings-row-title">Backup &amp; restore data</span>
-              <span class="settings-row-desc">Export or import all local data (likes, watch later, history, progress, notes, settings, and algorithm weights) as a JSON file.</span>
-            </span>
-            <div class="settings-data-actions">
-              <button type="button" class="btn-micro" id="btn-data-export">Export Data</button>
-              <button type="button" class="btn-micro" id="btn-data-import">Import Data</button>
-              <input type="file" id="input-data-import" accept="application/json,.json" hidden />
+        <div class="settings-modal-body">
+          <!-- Tab 0: Feature switches & Local Data -->
+          <div class="algo-tab-pane" id="pane-algo-features">
+            <div class="settings-section-label">Watching Experience</div>
+            <div class="settings-feature-grid">
+              <label class="settings-feature-card" for="setting-sponsorblock">
+                <div class="settings-feature-icon" aria-hidden="true">
+                  <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polygon points="5 4 15 12 5 20 5 4"/><line x1="19" y1="5" x2="19" y2="19"/></svg>
+                </div>
+                <div class="settings-feature-text">
+                  <span class="settings-row-title" id="setting-sponsorblock-title">Skip sponsors</span>
+                  <span class="settings-row-desc" id="setting-sponsorblock-desc">Auto-skip sponsor reads, promos, intros, and outros while you watch.</span>
+                </div>
+                <input type="checkbox" class="settings-switch" id="setting-sponsorblock" role="switch" aria-labelledby="setting-sponsorblock-title" aria-describedby="setting-sponsorblock-desc" />
+              </label>
+
+              <label class="settings-feature-card" for="setting-dearrow">
+                <div class="settings-feature-icon" aria-hidden="true">
+                  <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 20h9"/><path d="M16.5 3.5a2.121 2.121 0 0 1 3 3L7 19l-4 1 1-4L16.5 3.5z"/></svg>
+                </div>
+                <div class="settings-feature-text">
+                  <span class="settings-row-title" id="setting-dearrow-title">Clean titles &amp; thumbnails</span>
+                  <span class="settings-row-desc" id="setting-dearrow-desc">Replace clickbait titles and thumbnails with community-made ones.</span>
+                </div>
+                <input type="checkbox" class="settings-switch" id="setting-dearrow" role="switch" aria-labelledby="setting-dearrow-title" aria-describedby="setting-dearrow-desc" />
+              </label>
+
+              <label class="settings-feature-card" for="setting-returndislike">
+                <div class="settings-feature-icon" aria-hidden="true">
+                  <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M10 15v4a3 3 0 0 0 3 3l4-9V2H5.72a2 2 0 0 0-2 1.7l-1.38 9a2 2 0 0 0 2 2.3zm7-13h2.67A2.31 2.31 0 0 1 22 4v7a2.31 2.31 0 0 1-2.33 2H17"/></svg>
+                </div>
+                <div class="settings-feature-text">
+                  <span class="settings-row-title" id="setting-returndislike-title">Show dislike counts</span>
+                  <span class="settings-row-desc" id="setting-returndislike-desc">Show estimated likes and dislikes beside the Like button.</span>
+                </div>
+                <input type="checkbox" class="settings-switch" id="setting-returndislike" role="switch" aria-labelledby="setting-returndislike-title" aria-describedby="setting-returndislike-desc" />
+              </label>
+            </div>
+
+            <details class="settings-privacy-note">
+              <summary>How privacy works</summary>
+              <p>Choices are saved only in this browser. When enabled, Skip sponsors &amp; Clean titles contact <code>sponsor.ajay.app</code> / <code>dearrow-thumb.ajay.app</code> (DeArrow checks videos visible on screen and caches results locally), and Dislike counts query <code>returnyoutubedislikeapi.com</code> with the playing video ID.</p>
+            </details>
+
+            <div class="settings-section-label" style="margin-top: 20px;">Your Local Data</div>
+            <div class="settings-data-grid">
+              <div class="settings-data-card">
+                <span class="settings-row-title">Backup &amp; Restore</span>
+                <span class="settings-row-desc">Save or restore your likes, watch later, history, notes, and feed weights as a JSON file.</span>
+                <div class="settings-data-actions">
+                  <button type="button" class="btn-micro" id="btn-data-export">Export JSON</button>
+                  <button type="button" class="btn-micro" id="btn-data-import">Import JSON</button>
+                  <input type="file" id="input-data-import" accept="application/json,.json" hidden />
+                </div>
+              </div>
+              <div class="settings-data-card">
+                <span class="settings-row-title">Fresh Start</span>
+                <span class="settings-row-desc">Clear your watch history or Continue Watching progress stored in this browser.</span>
+                <div class="settings-data-actions">
+                  <button type="button" class="btn-micro" id="btn-settings-clear-history">Clear History</button>
+                  <button type="button" class="btn-micro" id="btn-settings-clear-continue">Clear Continue Watching</button>
+                </div>
+              </div>
             </div>
           </div>
-        </div>
 
-        <!-- Tab 1: Visualize Taste Vector -->
-        <div class="algo-tab-pane" id="pane-algo-visualize" hidden>
-          <div class="algo-summary-stats" id="algo-summary-stats"></div>
-          <div class="algo-section-title">Topic Affinities</div>
-          <div class="algo-affinity-list" id="algo-affinity-list"></div>
-          <div class="algo-section-title" style="margin-top: 16px;">Top Creator Resonance</div>
-          <div class="algo-creator-chips" id="algo-creator-chips"></div>
-        </div>
+          <!-- Tab 1: Your Taste -->
+          <div class="algo-tab-pane" id="pane-algo-visualize" hidden>
+            <div class="algo-taste-summary" id="algo-taste-summary"></div>
+            <div class="algo-summary-stats" id="algo-summary-stats"></div>
+            <div class="settings-section-label">Top Topics</div>
+            <div class="algo-affinity-list" id="algo-affinity-list"></div>
+            <div class="settings-section-label" style="margin-top: 20px;">Favorite Creators</div>
+            <div class="algo-creator-chips" id="algo-creator-chips"></div>
+          </div>
 
-        <!-- Tab 2: Tuning Sliders -->
-        <div class="algo-tab-pane" id="pane-algo-tune" hidden>
-          <div class="algo-slider-group">
-            <div class="algo-slider-header">
-              <span class="algo-slider-title">Topic Diversity</span>
-              <span class="algo-slider-val" id="val-algo-diversity">0.35</span>
+          <!-- Tab 2: Feed Vibe (Presets & Segmented Controls) -->
+          <div class="algo-tab-pane" id="pane-algo-tune" hidden>
+            <div class="settings-section-label">Quick Presets</div>
+            <div class="algo-preset-grid">
+              <button type="button" class="algo-preset-card" data-preset="focus">
+                <span class="algo-preset-name">Deep Focus</span>
+                <span class="algo-preset-desc">Long essays from topics &amp; creators you love</span>
+              </button>
+              <button type="button" class="algo-preset-card" data-preset="balanced">
+                <span class="algo-preset-name">Balanced</span>
+                <span class="algo-preset-desc">A steady mix of depth, variety, and new voices</span>
+              </button>
+              <button type="button" class="algo-preset-card" data-preset="explore">
+                <span class="algo-preset-name">Rabbit Hole</span>
+                <span class="algo-preset-desc">Cross-disciplinary picks &amp; fresh creators</span>
+              </button>
             </div>
-            <p class="algo-slider-desc">Balance between focusing deeply on your proven favorite topics vs venturing into cross-disciplinary recommendations.</p>
-            <div class="algo-slider-wrap">
-              <span class="algo-slider-label">Laser Focus</span>
-              <input type="range" id="slider-algo-diversity" min="0.10" max="0.70" step="0.05" value="0.35" />
-              <span class="algo-slider-label">Serendipity</span>
+
+            <div class="settings-section-label">Fine-Tune</div>
+            <div class="algo-seg-list">
+              <div class="algo-seg-card">
+                <div class="algo-seg-info">
+                  <span class="algo-slider-title">Topic Mix</span>
+                  <span class="algo-seg-desc">Stay close to your favorites or mix in unexpected topics.</span>
+                </div>
+                <input type="hidden" id="slider-algo-diversity" value="0.35" />
+                <div class="algo-seg-group" role="radiogroup" aria-label="Topic Mix" data-seg-target="diversity">
+                  <button type="button" class="algo-seg-btn" role="radio" aria-checked="false" data-val="0.15">Focused</button>
+                  <button type="button" class="algo-seg-btn active" role="radio" aria-checked="true" data-val="0.35">Balanced</button>
+                  <button type="button" class="algo-seg-btn" role="radio" aria-checked="false" data-val="0.65">Wide Mix</button>
+                </div>
+              </div>
+
+              <div class="algo-seg-card">
+                <div class="algo-seg-info">
+                  <span class="algo-slider-title">Video Length</span>
+                  <span class="algo-seg-desc">Favor quick 15–20m explainers or settle in for 45m+ deep dives.</span>
+                </div>
+                <input type="hidden" id="slider-algo-depth" value="0.5" />
+                <div class="algo-seg-group" role="radiogroup" aria-label="Video Length" data-seg-target="depth">
+                  <button type="button" class="algo-seg-btn" role="radio" aria-checked="false" data-val="0.2">Shorter</button>
+                  <button type="button" class="algo-seg-btn active" role="radio" aria-checked="true" data-val="0.5">Balanced</button>
+                  <button type="button" class="algo-seg-btn" role="radio" aria-checked="false" data-val="0.85">Deep Dives</button>
+                </div>
+              </div>
+
+              <div class="algo-seg-card">
+                <div class="algo-seg-info">
+                  <span class="algo-slider-title">Creators</span>
+                  <span class="algo-seg-desc">See more from channels you already watch or discover new voices.</span>
+                </div>
+                <input type="hidden" id="slider-algo-discovery" value="0.5" />
+                <div class="algo-seg-group" role="radiogroup" aria-label="Creators" data-seg-target="discovery">
+                  <button type="button" class="algo-seg-btn" role="radio" aria-checked="false" data-val="0.2">Familiar</button>
+                  <button type="button" class="algo-seg-btn active" role="radio" aria-checked="true" data-val="0.5">Balanced</button>
+                  <button type="button" class="algo-seg-btn" role="radio" aria-checked="false" data-val="0.85">New Voices</button>
+                </div>
+              </div>
             </div>
           </div>
 
-          <div class="algo-slider-group">
-            <div class="algo-slider-header">
-              <span class="algo-slider-title">Essay Depth Preference</span>
-              <span class="algo-slider-val" id="val-algo-depth">Balanced</span>
+          <!-- Tab 3: Category Boosts / Mutes -->
+          <div class="algo-tab-pane" id="pane-algo-categories" hidden>
+            <div class="algo-cat-toolbar">
+              <p class="algo-tab-intro" style="margin: 0;">Boost disciplines to see more of them, or mute ones you want to skip.</p>
+              <span class="algo-cat-summary" id="algo-cat-summary">All default</span>
             </div>
-            <p class="algo-slider-desc">Weigh exhaustive 45m+ magnum opus monographs over concise 15-20m overviews.</p>
-            <div class="algo-slider-wrap">
-              <span class="algo-slider-label">Concise</span>
-              <input type="range" id="slider-algo-depth" min="0.0" max="1.0" step="0.1" value="0.5" />
-              <span class="algo-slider-label">Magnum Opus</span>
-            </div>
+            <div class="algo-category-grid" id="algo-category-grid"></div>
           </div>
-
-          <div class="algo-slider-group">
-            <div class="algo-slider-header">
-              <span class="algo-slider-title">Discovery vs Familiarity</span>
-              <span class="algo-slider-val" id="val-algo-discovery">Balanced</span>
-            </div>
-            <p class="algo-slider-desc">Prioritize introducing unseen, verified creators across the archive vs channels you frequently study.</p>
-            <div class="algo-slider-wrap">
-              <span class="algo-slider-label">Familiar</span>
-              <input type="range" id="slider-algo-discovery" min="0.0" max="1.0" step="0.1" value="0.5" />
-              <span class="algo-slider-label">Unseen Creators</span>
-            </div>
-          </div>
-        </div>
-
-        <!-- Tab 3: Category Boosts / Mutes -->
-        <div class="algo-tab-pane" id="pane-algo-categories" hidden>
-          <p class="algo-slider-desc" style="margin-bottom: 12px;">Tap any category to cycle: <strong>Normal</strong> → <strong>Boosted (+30%)</strong> → <strong>Muted</strong>.</p>
-          <div class="algo-category-grid" id="algo-category-grid"></div>
         </div>
 
         <!-- Footer Actions -->
         <div class="algo-modal-footer">
-          <button type="button" class="btn-micro" id="btn-algo-reset" title="Reset your algorithm slider weights and category mutes to defaults">Reset Sliders &amp; Mutes</button>
-          <button type="button" class="btn-micro btn-micro-danger" id="btn-algo-clear-signals" title="Clear watch history and like signals to reset Topic Affinities back to a clean slate">Clear Taste Signals</button>
-          <button type="button" class="btn-micro" id="btn-algo-export" title="Copy raw mathematical taste vector JSON">Export Vector</button>
+          <div class="algo-footer-left">
+            <button type="button" class="btn-micro" id="btn-algo-reset" title="Reset your algorithm slider weights and category mutes to defaults">Reset Sliders &amp; Mutes</button>
+            <button type="button" class="btn-micro btn-micro-danger" id="btn-algo-clear-signals" title="Clear watch history and like signals to reset Topic Affinities back to a clean slate">Clear Taste Signals</button>
+          </div>
           <button type="button" class="btn-algo-apply" id="btn-algo-apply">Apply &amp; Rerank Feed</button>
         </div>
       </div>
@@ -900,7 +1115,9 @@
     <!-- Keyboard Shortcuts Modal -->
     <div class="modal" id="help" hidden>
       <div class="modal-card" role="dialog" aria-modal="true" aria-label="Keyboard shortcuts">
-        <button class="modal-close" id="btn-close-help" data-action="close-help" aria-label="Close">×</button>
+        <button class="modal-close" id="btn-close-help" data-action="close-help" aria-label="Close">
+          <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M18 6L6 18M6 6l12 12"/></svg>
+        </button>
         <h2>Keyboard Shortcuts</h2>
         <dl class="keys">
           <dt><kbd>/</kbd></dt><dd>Focus search bar</dd>
@@ -921,7 +1138,9 @@
     <!-- About & Credits Modal -->
     <div class="modal" id="about-modal" hidden>
       <div class="modal-card" role="dialog" aria-modal="true" aria-label="About and Credits">
-        <button class="modal-close" id="btn-close-about" data-action="close-about" aria-label="Close">×</button>
+        <button class="modal-close" id="btn-close-about" data-action="close-about" aria-label="Close">
+          <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M18 6L6 18M6 6l12 12"/></svg>
+        </button>
         
         <div class="brand-suntube-only">
           <h2>About suntube</h2>
@@ -949,16 +1168,18 @@
 
     <!-- Suggest Channel Modal -->
     <div class="modal" id="suggest-modal" hidden>
-      <div class="modal-card" role="dialog" aria-modal="true" aria-label="Suggest a Channel">
-        <button class="modal-close" id="btn-close-suggest" data-action="close-suggest" aria-label="Close">×</button>
-        <h2>Suggest a Channel</h2>
+      <div class="modal-card" role="dialog" aria-modal="true" aria-labelledby="suggest-modal-title">
+        <button class="modal-close" id="btn-close-suggest" data-action="close-suggest" aria-label="Close">
+          <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M18 6L6 18M6 6l12 12"/></svg>
+        </button>
+        <h2 id="suggest-modal-title">Suggest a Channel</h2>
         <p style="margin: -6px 0 16px; color: var(--yt-text-secondary); line-height: 1.5; font-size: 13px;">
           Know a high-signal creator or educator who belongs here? Submissions are sent directly to our <a href="https://discord.gg/tv5jw36RXF" target="_blank" rel="noopener noreferrer" style="color: var(--golden-hour); text-decoration: underline;">curation Discord</a>.
         </p>
 
         <form id="suggest-form" class="suggest-form" onsubmit="event.preventDefault()">
           <!-- Honeypot anti-spam field (hidden from humans, trapped by bots) -->
-          <div style="position: absolute; left: -9999px; opacity: 0; pointer-events: none;" aria-hidden="true">
+          <div style="position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; opacity: 0; pointer-events: none;" aria-hidden="true">
             <label for="suggest-hp-website">Website Verification (Leave blank)</label>
             <input type="text" id="suggest-hp-website" name="website_verification_code" tabindex="-1" autocomplete="off" />
           </div>
@@ -998,12 +1219,14 @@
     <!-- Report Video / Channel Modal -->
     <div class="modal" id="report-modal" hidden>
       <div class="modal-card" role="dialog" aria-modal="true" aria-label="Report Content">
-        <button class="modal-close" id="btn-close-report" data-action="close-report" aria-label="Close">×</button>
+        <button class="modal-close" id="btn-close-report" data-action="close-report" aria-label="Close">
+          <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M18 6L6 18M6 6l12 12"/></svg>
+        </button>
         <h2 id="report-modal-title">Report Video</h2>
         <div class="report-target-preview" id="report-target-preview"></div>
 
         <form id="report-form" class="suggest-form" onsubmit="event.preventDefault()">
-          <div style="position: absolute; left: -9999px; opacity: 0; pointer-events: none;" aria-hidden="true">
+          <div style="position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; opacity: 0; pointer-events: none;" aria-hidden="true">
             <label for="report-hp-website">Website Verification (Leave blank)</label>
             <input type="text" id="report-hp-website" name="website_verification_code" tabindex="-1" autocomplete="off" />
           </div>
@@ -1044,7 +1267,9 @@
     <!-- Watch Party Setup Modal (Homepage) -->
     <div class="modal" id="party-modal" hidden>
       <div class="modal-card party-modal-card" role="dialog" aria-modal="true" aria-label="Watch Party Setup">
-        <button class="modal-close" id="btn-close-party-modal" data-action="close-party-modal" aria-label="Close">×</button>
+        <button class="modal-close" id="btn-close-party-modal" data-action="close-party-modal" aria-label="Close">
+          <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M18 6L6 18M6 6l12 12"/></svg>
+        </button>
         <div class="party-modal-hero">
           <div class="party-hero-badge">
             <svg viewBox="0 0 24 24" width="16" height="16" fill="currentColor">
@@ -1109,7 +1334,7 @@
 
     <!-- Mobile Bottom Navigation (Visible on mobile screens <= 640px) -->
     <nav class="mobile-bottom-nav" id="mobile-bottom-nav" aria-label="Mobile Navigation">
-      <a href="#/" class="bottom-nav-item active" data-nav="home">
+      <a href="/" class="bottom-nav-item active" data-nav="home">
         <svg class="nav-icon-outline" viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
           <path d="M3 9.5L12 3l9 6.5V20a1 1 0 0 1-1 1h-5v-6H9v6H4a1 1 0 0 1-1-1V9.5z"></path>
         </svg>
@@ -1118,7 +1343,7 @@
         </svg>
         <span>Home</span>
       </a>
-      <a href="#/categories" class="bottom-nav-item" data-nav="categories">
+      <a href="/categories" class="bottom-nav-item" data-nav="categories">
         <svg class="nav-icon-outline" viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
           <rect x="8" y="3" width="13" height="13" rx="2"></rect>
           <path d="M4 8v11a2 2 0 0 0 2 2h11"></path>
@@ -1128,7 +1353,7 @@
         </svg>
         <span>Categories</span>
       </a>
-      <a href="#/studied" class="bottom-nav-item" data-nav="studied" id="bottom-nav-studied">
+      <a href="/studied" class="bottom-nav-item" data-nav="studied" id="bottom-nav-studied">
         <svg class="nav-icon-outline" viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
           <rect x="4" y="3" width="16" height="18" rx="2"></rect>
           <line x1="8" y1="8" x2="16" y2="8"></line>
@@ -1141,7 +1366,7 @@
         <span>Studied</span>
         <span class="bottom-nav-badge" id="bottom-studied-count" hidden>0</span>
       </a>
-      <a href="#/later" class="bottom-nav-item" data-nav="later">
+      <a href="/later" class="bottom-nav-item" data-nav="later">
         <svg class="nav-icon-outline" viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
           <circle cx="12" cy="12" r="9"></circle>
           <polyline points="12 7 12 12 15.5 14"></polyline>
@@ -1152,7 +1377,7 @@
         <span>Watch Later</span>
         <span class="bottom-nav-badge" id="bottom-later-count" hidden>0</span>
       </a>
-      <a href="#/liked" class="bottom-nav-item" data-nav="liked">
+      <a href="/liked" class="bottom-nav-item" data-nav="liked">
         <svg class="nav-icon-outline" viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
           <path d="M7 10v11H4a2 2 0 0 1-2-2v-7a2 2 0 0 1 2-2h3zm3 11h7.28a2 2 0 0 0 2-1.7l1.38-9a2 2 0 0 0-2-2.3H14V4.5a2.5 2.5 0 0 0-2.5-2.5L7 10v11z"></path>
         </svg>
@@ -1186,13 +1411,9 @@
       </div>
     </div>
 
-    <!-- Application Scripts -->
-    <script src="https://js.pusher.com/8.2.0/pusher.min.js"></script>
-    <script src="/data/changelog.js"></script>
-    <script src="/data/videos.js"></script>
-    <script src="/data/channel_avatars.js"></script>
-    <script src="/data/channels.js"></script>
-    <script src="/js/engine.js"></script>
-    <script src="/js/app.js"></script>
+    <!-- Application Scripts (Core only; heavy modules lazy-loaded on demand) -->
+    <script defer src="/data/changelog.js"></script>
+    <script defer src="/js/playlists.js"></script>
+    <script defer src="/js/app.js"></script>
   </body>
 </html>

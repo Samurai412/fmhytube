@@ -1,0 +1,729 @@
+{
+  "courseId": "build-a-computer-from-scratch",
+  "courseTitle": "Build a Computer from Scratch (Transistors → Logic Gates → CPU)",
+  "version": "1.0.0",
+  "quizDesignPrinciples": [
+    "No length-giveaway MCQs: all 4 choices are strictly matched in length and plausibility.",
+    "Mixed active recall: exact binary/hex/hardware computations, circuit bug triage, and prediction checks.",
+    "Every question maps directly to its Lesson-Level ILO and links back to the companion text anchor."
+  ],
+  "questions": [
+    {
+      "id": "m1-l1-q1",
+      "moduleId": "module-1",
+      "lessonId": "1.1",
+      "type": "exact_computation",
+      "prompt": "Convert unsigned binary `10110110` to both hexadecimal (0x..) and decimal.",
+      "answer": "0xB6 and 182",
+      "acceptedVariants": ["0xB6, 182", "B6, 182"],
+      "explanation": "Split into nibbles: `1011` = 11 = B, `0110` = 6 → `0xB6`. In decimal: 11×16 + 6 = 176 + 6 = 182 (or 128 + 32 + 16 + 4 + 2 = 182).",
+      "distractorTrap": "Confusing `1011` (11 = B) with `1101` (13 = D)."
+    },
+    {
+      "id": "m1-l1-q2",
+      "moduleId": "module-1",
+      "lessonId": "1.1",
+      "type": "mcq",
+      "prompt": "You add 1 extra bit to an unsigned integer (going from 8-bit to 9-bit). How does the maximum representable value change?",
+      "options": [
+        "Increases by 1",
+        "Increases by 8",
+        "Roughly doubles",
+        "Squares the max"
+      ],
+      "correctIndex": 2,
+      "explanation": "8-bit max is 2⁸ - 1 = 255; 9-bit max is 2⁹ - 1 = 511 (2 × 255 + 1). Each extra bit doubles the number of patterns.",
+      "distractorTrap": "Thinking 1 extra bit adds +1 or +8 to the range."
+    },
+    {
+      "id": "m1-l1-q3",
+      "moduleId": "module-1",
+      "lessonId": "1.1",
+      "type": "mcq",
+      "prompt": "In ASCII, `'A'` is 65 (`0x41`) and `'a'` is 97 (`0x61`). Which single bit difference flips uppercase `'A'` to lowercase `'a'`?",
+      "options": [
+        "Bit 0 (value 1)",
+        "Bit 3 (value 8)",
+        "Bit 5 (value 32)",
+        "Bit 7 (value 128)"
+      ],
+      "correctIndex": 2,
+      "explanation": "97 - 65 = 32 = 2⁵. ASCII was deliberately laid out so toggling bit 5 converts between uppercase and lowercase letters.",
+      "distractorTrap": "Confusing bit index (0-indexed bit 5 = 32) with bit 4 (16) or bit 6 (64)."
+    },
+    {
+      "id": "m1-l2-q1",
+      "moduleId": "module-1",
+      "lessonId": "1.2",
+      "type": "mcq",
+      "prompt": "In a CMOS inverter (PMOS on top to VCC, NMOS on bottom to GND), what are the states of both transistors when Input = 1 (HIGH)?",
+      "options": [
+        "Both ON",
+        "Both OFF",
+        "PMOS ON, NMOS OFF",
+        "PMOS OFF, NMOS ON"
+      ],
+      "correctIndex": 3,
+      "explanation": "HIGH gate voltage turns NMOS ON (connecting output to GND → 0) and turns PMOS OFF (disconnecting VCC), preventing a short circuit.",
+      "distractorTrap": "Forgetting PMOS is active-LOW (conducts at 0V, blocks at HIGH)."
+    },
+    {
+      "id": "m1-l2-q2",
+      "moduleId": "module-1",
+      "lessonId": "1.2",
+      "type": "bug_triage",
+      "prompt": "A beginner builds an inverter with a single NMOS transistor connected directly between VCC and GND (no pull-up resistor). What happens the instant Input switches to 1?",
+      "answer": "Short circuit from VCC to GND",
+      "explanation": "With no pull-up resistor (or PMOS switch) to limit current, closing the NMOS creates a zero-resistance path straight from VCC to GND, burning out the transistor.",
+      "distractorTrap": "Assuming the output simply reads 0V safely."
+    },
+    {
+      "id": "m1-l2-q3",
+      "moduleId": "module-1",
+      "lessonId": "1.2",
+      "type": "mcq",
+      "prompt": "Why does a CMOS gate consume almost zero static power when holding a steady 0 or 1?",
+      "options": [
+        "Resistors block heat",
+        "One path stays open",
+        "Clock pauses voltage",
+        "Ground absorbs bits"
+      ],
+      "correctIndex": 1,
+      "explanation": "In either steady state, either the pull-up PMOS network or the pull-down NMOS network is OFF (open circuit), so no continuous DC current flows from VCC to GND.",
+      "distractorTrap": "Confusing dynamic switching power with static steady-state current."
+    },
+    {
+      "id": "m1-l3-q1",
+      "moduleId": "module-1",
+      "lessonId": "1.3",
+      "type": "exact_computation",
+      "prompt": "Using ONLY 2-input NAND gates, state the minimum number of NAND gates required to build: (a) NOT, (b) AND, and (c) OR.",
+      "answer": "NOT: 1, AND: 2, OR: 3",
+      "explanation": "NOT(A) = A NAND A (1 gate); AND = NOT(A NAND B) (2 gates); OR = (NOT A) NAND (NOT B) (3 gates by De Morgan's Law).",
+      "distractorTrap": "Using 4 gates for OR by inverting AND instead of applying De Morgan's Law."
+    },
+    {
+      "id": "m1-l3-q2",
+      "moduleId": "module-1",
+      "lessonId": "1.3",
+      "type": "mcq",
+      "prompt": "Two NPN transistors are wired in PARALLEL between VCC and the output resistor. Which logic gate does this build?",
+      "options": [
+        "AND gate",
+        "OR gate",
+        "NAND gate",
+        "XOR gate"
+      ],
+      "correctIndex": 1,
+      "explanation": "In parallel, turning on Transistor A OR Transistor B (or both) completes a path to VCC, producing an OR gate.",
+      "distractorTrap": "Confusing series wiring (AND) with parallel wiring (OR)."
+    },
+    {
+      "id": "m1-l3-q3",
+      "moduleId": "module-1",
+      "lessonId": "1.3",
+      "type": "mcq",
+      "prompt": "In standard CMOS silicon, why is NAND preferred over AND as the fundamental building block?",
+      "options": [
+        "Needs fewer transistors",
+        "Skips ground wiring",
+        "Uses higher voltage",
+        "Stores state locally"
+      ],
+      "correctIndex": 0,
+      "explanation": "CMOS NAND takes 4 transistors directly; CMOS AND requires a 4-transistor NAND plus a 2-transistor inverter (6 transistors total) and adds an extra gate delay.",
+      "distractorTrap": "Assuming AND is simpler in CMOS just because its truth table looks simpler."
+    },
+    {
+      "id": "m2-l1-q1",
+      "moduleId": "module-2",
+      "lessonId": "2.1",
+      "type": "exact_computation",
+      "prompt": "Apply De Morgan's Law to simplify `NOT(NOT(A) OR B)` into an expression with no outer NOT.",
+      "answer": "A AND (NOT B)",
+      "acceptedVariants": ["A · B'", "A & ~B", "A AND NOT B"],
+      "explanation": "Break the bar and flip OR → AND: `NOT(NOT A) AND NOT(B)` = `A AND (NOT B)`.",
+      "distractorTrap": "Forgetting to flip OR to AND, yielding `A OR (NOT B)`."
+    },
+    {
+      "id": "m2-l1-q2",
+      "moduleId": "module-2",
+      "lessonId": "2.1",
+      "type": "bug_triage",
+      "prompt": "A circuit computes `Y = (A AND B) OR (A AND NOT B)`. How many gates does the fully simplified equivalent need?",
+      "answer": "0 gates (Y = A)",
+      "explanation": "Factor out A: `A AND (B OR NOT B) = A AND 1 = A`. Input B is completely redundant—wire A straight to Y!",
+      "distractorTrap": "Leaving an unnecessary AND or OR gate instead of eliminating all gates."
+    },
+    {
+      "id": "m2-l1-q3",
+      "moduleId": "module-2",
+      "lessonId": "2.1",
+      "type": "mcq",
+      "prompt": "What is the minimum number of 2-input NAND gates needed to construct a 2-input XOR gate?",
+      "options": [
+        "3 NAND gates",
+        "4 NAND gates",
+        "5 NAND gates",
+        "6 NAND gates"
+      ],
+      "correctIndex": 1,
+      "explanation": "Let t = A NAND B (1); u = A NAND t (2); v = B NAND t (3); XOR = u NAND v (4). Reusing t saves a gate over the naive 5-gate expansion.",
+      "distractorTrap": "Counting 5 gates by forgetting that `A NAND B` can be shared."
+    },
+    {
+      "id": "m2-l2-q1",
+      "moduleId": "module-2",
+      "lessonId": "2.2",
+      "type": "exact_computation",
+      "prompt": "How many select bits does a 16-to-1 Multiplexer need, and how many output lines does a 4-to-16 Decoder activate at once?",
+      "answer": "4 select bits; 1 output line",
+      "explanation": "log₂(16) = 4 select bits; a binary decoder is one-hot, activating exactly 1 of its 16 outputs for any 4-bit input.",
+      "distractorTrap": "Confusing total outputs (16) with simultaneously active outputs (1)."
+    },
+    {
+      "id": "m2-l2-q2",
+      "moduleId": "module-2",
+      "lessonId": "2.2",
+      "type": "mcq",
+      "prompt": "When a tri-state buffer's Enable pin is 0, what electrical state is its output pin in?",
+      "options": [
+        "Driven to 0V",
+        "Driven to VCC",
+        "High impedance",
+        "Inverted input"
+      ],
+      "correctIndex": 2,
+      "explanation": "When disabled, a tri-state buffer enters Hi-Z (high impedance / electrically disconnected) so another device can safely drive the shared bus.",
+      "distractorTrap": "Assuming disabled outputs default to logic 0 (0V), which would cause a short when another device drives 1."
+    },
+    {
+      "id": "m2-l2-q3",
+      "moduleId": "module-2",
+      "lessonId": "2.2",
+      "type": "bug_triage",
+      "prompt": "A shared 4-bit bus has 4 registers attached via tri-state buffers. During a test, Register 1 (`OUT=1`, value `1010`) and Register 2 (`OUT=1`, value `0101`) are enabled at the same time. What happens?",
+      "answer": "Bus contention (short circuit on all 4 lines)",
+      "explanation": "Every single bit line has one register driving VCC and the other driving GND simultaneously—classic bus contention. A 2-to-4 decoder prevents this by guaranteeing at most one `OUT` is active.",
+      "distractorTrap": "Thinking the bus computes the bitwise OR (`1111`) of both registers."
+    },
+    {
+      "id": "m2-l3-q1",
+      "moduleId": "module-2",
+      "lessonId": "2.3",
+      "type": "exact_computation",
+      "prompt": "A Full Adder receives inputs `A = 1`, `B = 1`, `C_in = 1`. What are its `Sum` and `C_out` bits?",
+      "answer": "Sum = 1, C_out = 1",
+      "explanation": "1 + 1 + 1 = 3 = `11` in binary, so Sum = 1 and C_out = 1.",
+      "distractorTrap": "Answering Sum = 0, C_out = 1 (forgetting the Carry-in bit)."
+    },
+    {
+      "id": "m2-l3-q2",
+      "moduleId": "module-2",
+      "lessonId": "2.3",
+      "type": "mcq",
+      "prompt": "Which input pair triggers the worst-case carry propagation delay in a 4-bit ripple-carry adder?",
+      "options": [
+        "0000 + 0000",
+        "1010 + 0101",
+        "1111 + 0001",
+        "1000 + 1000"
+      ],
+      "correctIndex": 2,
+      "explanation": "`1111 + 0001` generates a carry at bit 0 that must ripple sequentially through bits 1, 2, and 3 all the way to C_out.",
+      "distractorTrap": "Picking `1000 + 1000`, which only generates a carry at the last bit (1 stage delay)."
+    },
+    {
+      "id": "m2-l3-q3",
+      "moduleId": "module-2",
+      "lessonId": "2.3",
+      "type": "mcq",
+      "prompt": "You add unsigned 4-bit numbers `1100` (12) + `0110` (6). What do the 4 Sum bits and Carry-out equal?",
+      "options": [
+        "Sum 0010, C_out 1",
+        "Sum 0010, C_out 0",
+        "Sum 1110, C_out 1",
+        "Sum 0100, C_out 1"
+      ],
+      "correctIndex": 0,
+      "explanation": "12 + 6 = 18 = `10010`₂ → C_out = 1 (the 16s bit) and 4-bit Sum = `0010` (2).",
+      "distractorTrap": "Dropping Carry-out or miscalculating 18 - 16."
+    },
+    {
+      "id": "m3-l1-q1",
+      "moduleId": "module-3",
+      "lessonId": "3.1",
+      "type": "exact_computation",
+      "prompt": "Encode `-6` in 4-bit Two's Complement binary.",
+      "answer": "1010",
+      "explanation": "+6 is `0110`. Invert all bits → `1001`. Add 1 → `1010`. Check place values: -8 + 0 + 2 + 0 = -6.",
+      "distractorTrap": "Answering `1110` (sign-magnitude) or `1001` (one's complement, forgot +1)."
+    },
+    {
+      "id": "m3-l1-q2",
+      "moduleId": "module-3",
+      "lessonId": "3.1",
+      "type": "mcq",
+      "prompt": "On a 4-bit Adder/Subtractor (XOR gates on B + `Sub` wired to C_in), what happens if you accidentally forget to wire `Sub` to `C_in` (leaving C_in = 0)?",
+      "options": [
+        "Computes A + B",
+        "Result is off by -1",
+        "Result is off by +1",
+        "Flips the sign bit"
+      ],
+      "correctIndex": 1,
+      "explanation": "Without C_in = 1, the circuit computes `A + (~B) = A + (-B - 1) = (A - B) - 1`—always 1 too low!",
+      "distractorTrap": "Thinking forgetting +1 makes the answer 1 too high."
+    },
+    {
+      "id": "m3-l1-q3",
+      "moduleId": "module-3",
+      "lessonId": "3.1",
+      "type": "bug_triage",
+      "prompt": "In 4-bit signed Two's Complement, you add `0101` (+5) + `0100` (+4) = `1001` (-7) with Carry-out = 0. Did signed overflow occur?",
+      "answer": "Yes (signed overflow occurred despite C_out = 0)",
+      "explanation": "+5 + +4 = +9, which exceeds the 4-bit signed max (+7). Adding two positives produced a negative (MSB flipped 0→1), so Overflow V = 1 even though unsigned Carry-out C = 0.",
+      "distractorTrap": "Checking only Carry-out (0) and falsely concluding no overflow happened."
+    },
+    {
+      "id": "m3-l2-q1",
+      "moduleId": "module-3",
+      "lessonId": "3.2",
+      "type": "mcq",
+      "prompt": "Which single logic gate produces an ALU's Zero flag (`Z = 1` iff all 8 output bits are 0)?",
+      "options": [
+        "8-input AND gate",
+        "8-input OR gate",
+        "8-input NOR gate",
+        "8-input XOR gate"
+      ],
+      "correctIndex": 2,
+      "explanation": "OR outputs 0 only when all inputs are 0; inverting it (NOR) outputs 1 if and only if every single result bit is 0.",
+      "distractorTrap": "Picking AND (outputs 1 only when all bits are 1) or OR (outputs 0 when result is zero)."
+    },
+    {
+      "id": "m3-l2-q2",
+      "moduleId": "module-3",
+      "lessonId": "3.2",
+      "type": "exact_computation",
+      "prompt": "An 8-bit ALU executes `SUB A, B` with `A = 0x05` and `B = 0x05`. State the values of the 8-bit result and the `Zero (Z)` and `Negative (N)` flags.",
+      "answer": "Result = 0x00, Z = 1, N = 0",
+      "explanation": "5 - 5 = 0 (`00000000`), so all bits are 0 → `Z = 1`, and MSB (bit 7) is 0 → `N = 0`.",
+      "distractorTrap": "Confusing `Z = 1` (meaning 'result IS zero') with `Z = 0`."
+    },
+    {
+      "id": "m3-l2-q3",
+      "moduleId": "module-3",
+      "lessonId": "3.2",
+      "type": "mcq",
+      "prompt": "An opcode-controlled ALU needs to support 8 distinct operations. What is the minimum opcode width (in bits)?",
+      "options": [
+        "2 bits",
+        "3 bits",
+        "4 bits",
+        "8 bits"
+      ],
+      "correctIndex": 1,
+      "explanation": "2³ = 8 distinct opcodes, driving an 8-to-1 output MUX.",
+      "distractorTrap": "Using 8 one-hot bits instead of 3 binary-encoded bits."
+    },
+    {
+      "id": "m3-l3-q1",
+      "moduleId": "module-3",
+      "lessonId": "3.3",
+      "type": "exact_computation",
+      "prompt": "Decode this IEEE 754 float32 bit pattern: Sign = `1`, Exponent = `10000001` (129), Mantissa = `10000000000000000000000`.",
+      "answer": "-6.0",
+      "explanation": "Sign = 1 → negative. Unbiased exponent = 129 - 127 = 2. Significand with implicit leading 1 = `1.1`₂ = 1.5. Value = -1.5 × 2² = -6.0.",
+      "distractorTrap": "Forgetting the implicit leading `1.` (getting -0.5 × 4 = -2.0) or forgetting bias 127."
+    },
+    {
+      "id": "m3-l3-q2",
+      "moduleId": "module-3",
+      "lessonId": "3.3",
+      "type": "mcq",
+      "prompt": "Which decimal fraction can be represented with ZERO rounding error in IEEE 754 binary floating point?",
+      "options": [
+        "0.1",
+        "0.2",
+        "0.25",
+        "0.3"
+      ],
+      "correctIndex": 2,
+      "explanation": "0.25 = 1/4 = 2⁻², an exact power of two. Fractions with prime factor 5 in the denominator (0.1, 0.2, 0.3) repeat infinitely in base-2.",
+      "distractorTrap": "Assuming short base-10 decimals like 0.1 are exact in binary."
+    },
+    {
+      "id": "m3-l3-q3",
+      "moduleId": "module-3",
+      "lessonId": "3.3",
+      "type": "mcq",
+      "prompt": "Why does IEEE 754 reserve the all-ones exponent (`11111111` in float32)?",
+      "options": [
+        "Encodes subnormals",
+        "Encodes ±∞ and NaN",
+        "Encodes negative 0",
+        "Stores parity bits"
+      ],
+      "correctIndex": 1,
+      "explanation": "All-ones exponent with zero mantissa = ±∞; all-ones exponent with non-zero mantissa = NaN. (All-zeros exponent encodes ±0 and subnormals.)",
+      "distractorTrap": "Swapping the roles of all-zeros (subnormals/zero) and all-ones (±∞/NaN)."
+    },
+    {
+      "id": "m4-l1-q1",
+      "moduleId": "module-4",
+      "lessonId": "4.1",
+      "type": "mcq",
+      "prompt": "In a cross-coupled NOR SR latch currently storing `Q = 1`, you set `S = 0` and `R = 0`. What happens to `Q`?",
+      "options": [
+        "Resets to 0",
+        "Stays at 1",
+        "Toggles rapidly",
+        "Enters Hi-Z"
+      ],
+      "correctIndex": 1,
+      "explanation": "`S=0, R=0` is the Hold state—feedback keeps `Q = 1` and `Q̄ = 0` latched indefinitely.",
+      "distractorTrap": "Assuming dropping inputs to 0 clears the output to 0 (like a combinational gate)."
+    },
+    {
+      "id": "m4-l1-q2",
+      "moduleId": "module-4",
+      "lessonId": "4.1",
+      "type": "bug_triage",
+      "prompt": "A student eliminates the `S=1, R=1` invalid state by wiring `R = NOT(S)` directly into an SR latch—without adding an `Enable` pin. Why can this circuit NO LONGER remember a bit?",
+      "answer": "No Hold state exists (S and R can never both be 0)",
+      "explanation": "Because `R = NOT(S)`, one of S or R is always 1, so the output constantly tracks the input and can never enter `S=0, R=0` to hold a stored value.",
+      "distractorTrap": "Thinking the inverter broke the NOR feedback loop."
+    },
+    {
+      "id": "m4-l1-q3",
+      "moduleId": "module-4",
+      "lessonId": "4.1",
+      "type": "exact_computation",
+      "prompt": "A gated D latch starts at `Q = 0`. Trace `Q` after this sequence: (1) `D=1, Enable=0`; (2) `D=1, Enable=1`; (3) `D=0, Enable=1`; (4) `D=1, Enable=0`.",
+      "answer": "0, 1, 0, 0",
+      "explanation": "(1) Enable=0 holds 0; (2) Enable=1 tracks D=1 → 1; (3) Enable=1 stays transparent and tracks D=0 → 0; (4) Enable=0 locks in 0.",
+      "distractorTrap": "Forgetting step 3 changes Q while Enable is still HIGH (level-triggered transparency)."
+    },
+    {
+      "id": "m4-l2-q1",
+      "moduleId": "module-4",
+      "lessonId": "4.2",
+      "type": "mcq",
+      "prompt": "A rising-edge D flip-flop currently holds `Q = 0`. While `Clock` stays steady at `1`, input `D` changes from `0` to `1`. What is `Q`?",
+      "options": [
+        "Changes to 1",
+        "Stays at 0",
+        "Oscillates 0/1",
+        "Becomes undefined"
+      ],
+      "correctIndex": 1,
+      "explanation": "A rising-edge flip-flop samples D ONLY at the 0→1 transition; changes while Clock is already steady at 1 are ignored until the next rising edge.",
+      "distractorTrap": "Confusing edge-triggered flip-flops with level-triggered D latches."
+    },
+    {
+      "id": "m4-l2-q2",
+      "moduleId": "module-4",
+      "lessonId": "4.2",
+      "type": "bug_triage",
+      "prompt": "You build a 4-bit counter by wiring an adder (`Reg + 1`) back into a 4-bit register made of LEVEL-triggered D latches instead of edge-triggered flip-flops. What happens on one Clock=HIGH pulse?",
+      "answer": "Runaway oscillation / multiple increments per clock tick",
+      "explanation": "Because the latches stay transparent for the entire HIGH pulse, the incremented output races through the adder and re-enters the latches repeatedly before Clock returns LOW.",
+      "distractorTrap": "Assuming it increments cleanly by 1 because Clock pulsed once."
+    },
+    {
+      "id": "m4-l2-q3",
+      "moduleId": "module-4",
+      "lessonId": "4.2",
+      "type": "mcq",
+      "prompt": "How many rising-edge D flip-flops are required to store a single 8-bit register?",
+      "options": [
+        "1 flip-flop",
+        "4 flip-flops",
+        "8 flip-flops",
+        "16 flip-flops"
+      ],
+      "correctIndex": 2,
+      "explanation": "Each D flip-flop stores 1 bit, so 8 flip-flops sharing a common Clock and `LOAD` control line form an 8-bit register.",
+      "distractorTrap": "Confusing 16 latches (2 latches per flip-flop) with 8 flip-flops."
+    },
+    {
+      "id": "m4-l3-q1",
+      "moduleId": "module-4",
+      "lessonId": "4.3",
+      "type": "exact_computation",
+      "prompt": "A static RAM chip has a 10-bit address bus and an 8-bit data bus. How many bytes of memory does it hold?",
+      "answer": "1024 bytes (1 KiB)",
+      "acceptedVariants": ["1024", "1 KB", "1 KiB"],
+      "explanation": "2¹⁰ = 1024 addressable locations × 1 byte (8 bits) per location = 1024 bytes.",
+      "distractorTrap": "Multiplying 10 × 8 = 80 instead of computing 2¹⁰."
+    },
+    {
+      "id": "m4-l3-q2",
+      "moduleId": "module-4",
+      "lessonId": "4.3",
+      "type": "mcq",
+      "prompt": "Why does main system memory use DRAM instead of SRAM even though SRAM is faster?",
+      "options": [
+        "DRAM needs no power",
+        "DRAM is far denser",
+        "SRAM cannot write",
+        "DRAM skips decoding"
+      ],
+      "correctIndex": 1,
+      "explanation": "DRAM uses 1 transistor + 1 capacitor per bit vs. SRAM's ~6 transistors per bit, making gigabytes of DRAM dramatically cheaper and denser.",
+      "distractorTrap": "Thinking DRAM is non-volatile (needs no power)—it actually leaks charge and requires constant refresh."
+    },
+    {
+      "id": "m4-l3-q3",
+      "moduleId": "module-4",
+      "lessonId": "4.3",
+      "type": "mcq",
+      "prompt": "A 4-bit binary Program Counter currently holds `1111` (15) and receives an `INC` pulse with `JUMP = 0`. What value does it hold next?",
+      "options": [
+        "Stays at 1111",
+        "Wraps to 0000",
+        "Becomes 10000",
+        "Halts the clock"
+      ],
+      "correctIndex": 1,
+      "explanation": "A 4-bit counter wraps modulo 16 (`1111 + 1 = 0000`), restarting at address 0 unless halted.",
+      "distractorTrap": "Thinking a 4-bit register can hold the 5-bit number `10000`."
+    },
+    {
+      "id": "m5-l1-q1",
+      "moduleId": "module-5",
+      "lessonId": "5.1",
+      "type": "mcq",
+      "prompt": "On a single clock cycle, control logic activates `A_OUT`, `B_IN`, and `MAR_IN` simultaneously. What happens?",
+      "options": [
+        "Bus contention crash",
+        "A copies to B and MAR",
+        "B overwrites Register A",
+        "Only MAR receives data"
+      ],
+      "correctIndex": 1,
+      "explanation": "Only ONE device is writing (`A_OUT`), while two devices read (`B_IN`, `MAR_IN`). Multiple readers on a bus at once is completely legal.",
+      "distractorTrap": "Mistaking multiple `IN` signals for bus contention (only multiple `OUT` signals cause contention)."
+    },
+    {
+      "id": "m5-l1-q2",
+      "moduleId": "module-5",
+      "lessonId": "5.1",
+      "type": "mcq",
+      "prompt": "What is the 'Von Neumann bottleneck'?",
+      "options": [
+        "Too few CPU flags",
+        "Shared instruction/data bus",
+        "Slow binary addition",
+        "Limited register count"
+      ],
+      "correctIndex": 1,
+      "explanation": "Because instructions and data share one memory and one bus, the CPU cannot fetch both simultaneously and frequently stalls waiting on RAM bandwidth.",
+      "distractorTrap": "Blaming ALU speed instead of memory/bus bandwidth."
+    },
+    {
+      "id": "m5-l1-q3",
+      "moduleId": "module-5",
+      "lessonId": "5.1",
+      "type": "exact_computation",
+      "prompt": "List the exact 2 clock-cycle control-signal pairs needed to load the byte at RAM address `5` (currently sitting in `PC`) into Register `A` on Ben Eater's bus.",
+      "answer": "Cycle 1: CO | MI; Cycle 2: RO | AI",
+      "explanation": "Cycle 1 puts PC's address onto the bus (`CO`) and latches it into the Memory Address Register (`MI`). Cycle 2 outputs RAM[5] onto the bus (`RO`) and latches it into Register A (`AI`).",
+      "distractorTrap": "Trying to assert `CO`, `MI`, `RO`, and `AI` in a single cycle (causes bus contention between `CO` and `RO`!)."
+    },
+    {
+      "id": "m5-l2-q1",
+      "moduleId": "module-5",
+      "lessonId": "5.2",
+      "type": "exact_computation",
+      "prompt": "In our 8-bit ISA (`LDA = 0001`, `ADD = 0010`, `OUT = 1110`, `HLT = 1111`), encode `ADD 14` as an 8-bit binary byte and as hex.",
+      "answer": "00101110 (0x2E)",
+      "explanation": "Upper nibble = opcode `0010` (2); lower nibble = operand `14` = `1110` (E) → `00101110` = `0x2E`.",
+      "distractorTrap": "Putting the operand in the upper nibble (`0xE2`) or encoding 14 as `1100` (12)."
+    },
+    {
+      "id": "m5-l2-q2",
+      "moduleId": "module-5",
+      "lessonId": "5.2",
+      "type": "mcq",
+      "prompt": "RAM address 14 holds the value `42`. Compare what `LDA 14` vs. `LDI 14` puts into Register A.",
+      "options": [
+        "Both load 14",
+        "Both load 42",
+        "LDA: 42, LDI: 14",
+        "LDA: 14, LDI: 42"
+      ],
+      "correctIndex": 2,
+      "explanation": "`LDA 14` (direct addressing) reads RAM[14] → 42; `LDI 14` (immediate addressing) loads the literal operand 14.",
+      "distractorTrap": "Swapping direct memory load with immediate literal load."
+    },
+    {
+      "id": "m5-l2-q3",
+      "moduleId": "module-5",
+      "lessonId": "5.2",
+      "type": "bug_triage",
+      "prompt": "A program fills RAM addresses 0–3 (`LDA 5`, `ADD 6`, `OUT`, `NOP`) and stores data values at addresses 5 and 6, omitting `HLT`. What happens when PC reaches address 5?",
+      "answer": "CPU fetches and executes the data byte at address 5 as an instruction",
+      "explanation": "In a Von Neumann machine, RAM does not distinguish code from data—the CPU keeps fetching and decoding whatever bytes lie at PC until a `HLT` stops the clock.",
+      "distractorTrap": "Assuming the CPU automatically detects the end of the program."
+    },
+    {
+      "id": "m5-l3-q1",
+      "moduleId": "module-5",
+      "lessonId": "5.3",
+      "type": "exact_computation",
+      "prompt": "During Fetch (`T0: CO|MI`, `T1: RO|II|CE`), why is `CE` (Counter Enable / PC increment) asserted at `T1`?",
+      "answer": "Advances PC to the next instruction address while RAM outputs the current instruction into IR",
+      "explanation": "By `T1`, MAR already holds the current instruction's address, so incrementing PC does not disturb the RAM read and leaves PC ready for the next instruction's `T0`.",
+      "distractorTrap": "Thinking incrementing PC at `T1` changes which RAM address is currently being read."
+    },
+    {
+      "id": "m5-l3-q2",
+      "moduleId": "module-5",
+      "lessonId": "5.3",
+      "type": "mcq",
+      "prompt": "Why does Ben Eater's step counter (`T0–T4`) advance on the FALLING clock edge instead of the rising edge?",
+      "options": [
+        "Doubles CPU clock speed",
+        "Lets control lines settle",
+        "Prevents RAM data loss",
+        "Resets the ALU flags"
+      ],
+      "correctIndex": 1,
+      "explanation": "Advancing the microstep on the falling edge gives the Control ROM half a cycle to stabilize all `OUT`/`IN` control pins before registers latch the bus on the rising edge.",
+      "distractorTrap": "Thinking it doubles clock speed (it still performs 1 microstep per full clock cycle)."
+    },
+    {
+      "id": "m5-l3-q3",
+      "moduleId": "module-5",
+      "lessonId": "5.3",
+      "type": "exact_computation",
+      "prompt": "Write the remaining Execute microsteps (`T2` and `T3`) for `LDA addr` after Fetch (`T0–T1`) has loaded the instruction into `IR`.",
+      "answer": "T2: IO | MI; T3: RO | AI",
+      "explanation": "`T2` copies the 4-bit operand address from IR onto the bus into MAR (`IO | MI`); `T3` outputs that RAM byte onto the bus into Register A (`RO | AI`).",
+      "distractorTrap": "Using `CO` (Program Counter) instead of `IO` (Instruction Register operand) in `T2`."
+    },
+    {
+      "id": "m6-l1-q1",
+      "moduleId": "module-6",
+      "lessonId": "6.1",
+      "type": "exact_computation",
+      "prompt": "Trace this assembly loop (Register A starts at `3`, `RAM[15] = 1`): `0: SUB 15` → `1: JZ 3` → `2: JMP 0` → `3: HLT`. How many times does `SUB 15` execute before `HLT`?",
+      "answer": "3 times",
+      "explanation": "Iter 1: A = 3 - 1 = 2 (Z=0, no JZ, JMP 0). Iter 2: A = 1 (Z=0, JMP 0). Iter 3: A = 0 (Z=1, JZ 3 → HLT).",
+      "distractorTrap": "Off-by-one answers (2 or 4) from miscounting when `Z=1` triggers."
+    },
+    {
+      "id": "m6-l1-q2",
+      "moduleId": "module-6",
+      "lessonId": "6.1",
+      "type": "mcq",
+      "prompt": "Which hardware action happens inside the CPU when a `JZ 0x0A` instruction takes the branch?",
+      "options": [
+        "Loads 0x0A into PC",
+        "Loads 0x0A into Reg A",
+        "Clears RAM address 10",
+        "Halts the step counter"
+      ],
+      "correctIndex": 0,
+      "explanation": "A taken jump asserts `IO | J` (Instruction Register Out → Program Counter Load), redirecting the next Fetch to address `0x0A`.",
+      "distractorTrap": "Confusing jumping to an address with loading data into Register A."
+    },
+    {
+      "id": "m6-l1-q3",
+      "moduleId": "module-6",
+      "lessonId": "6.1",
+      "type": "bug_triage",
+      "prompt": "An assembly loop runs `SUB 1`, then `ADD 0` (with a non-zero number), then `JZ exit`. Why does the loop run forever even when the counter hits zero?",
+      "answer": "The intervening ALU instruction overwrites the Zero flag before JZ checks it",
+      "explanation": "The Flag Register latches the flags of the MOST RECENT ALU operation; placing another ALU op between `SUB 1` and `JZ` wipes out the `Z=1` flag.",
+      "distractorTrap": "Assuming flags stay attached to a specific register rather than the last ALU operation."
+    },
+    {
+      "id": "m6-l2-q1",
+      "moduleId": "module-6",
+      "lessonId": "6.2",
+      "type": "mcq",
+      "prompt": "When a CPU executes `CALL func`, what value gets pushed onto the stack before jumping to `func`?",
+      "options": [
+        "Address of func",
+        "Return PC address",
+        "Value of Register A",
+        "Current ALU flags"
+      ],
+      "correctIndex": 1,
+      "explanation": "`CALL` pushes the address of the instruction immediately following `CALL` (the return address) so `RET` knows exactly where to resume.",
+      "distractorTrap": "Thinking `CALL` pushes the address of `func` itself."
+    },
+    {
+      "id": "m6-l2-q2",
+      "moduleId": "module-6",
+      "lessonId": "6.2",
+      "type": "bug_triage",
+      "prompt": "Inside a subroutine, you `PUSH` Register B onto the stack, do some work, and run `RET` without popping B first. What happens?",
+      "answer": "RET pops Register B's value into PC and jumps to a garbage/wrong address",
+      "explanation": "Because the stack is LIFO, `RET` blindly pops the top byte into `PC`—if you leave extra pushed data on top of the return address, control flow corrupts immediately.",
+      "distractorTrap": "Assuming `RET` knows which stack slot holds the return address vs. user data."
+    },
+    {
+      "id": "m6-l2-q3",
+      "moduleId": "module-6",
+      "lessonId": "6.2",
+      "type": "mcq",
+      "prompt": "In a system with Memory-Mapped I/O (MMIO), how does a program turn on an LED mapped to address `0xFF`?",
+      "options": [
+        "Run a special LED opcode",
+        "Write to address 0xFF",
+        "Toggle the CPU clock",
+        "Push 0xFF to the stack"
+      ],
+      "correctIndex": 1,
+      "explanation": "Address-decoding logic routes standard store instructions (`STA 0xFF`) to the LED controller register instead of RAM—no special I/O opcodes needed.",
+      "distractorTrap": "Confusing MMIO with Port-Mapped I/O (which uses dedicated `IN`/`OUT` opcodes)."
+    },
+    {
+      "id": "m6-l3-q1",
+      "moduleId": "module-6",
+      "lessonId": "6.3",
+      "type": "mcq",
+      "prompt": "Instruction 1 computes `ADD R1, R2, R3`, and Instruction 2 immediately reads `SUB R4, R1, R5` in a 5-stage pipeline. What hazard is this?",
+      "options": [
+        "Structural hazard",
+        "Data hazard",
+        "Control hazard",
+        "Cache coherence bug"
+      ],
+      "correctIndex": 1,
+      "explanation": "Instruction 2 needs `R1` before Instruction 1 reaches Write-Back (a Read-After-Write data hazard), typically solved by Data Forwarding (bypassing).",
+      "distractorTrap": "Confusing data hazards (register dependency) with control hazards (branches)."
+    },
+    {
+      "id": "m6-l3-q2",
+      "moduleId": "module-6",
+      "lessonId": "6.3",
+      "type": "mcq",
+      "prompt": "Why is iterating row-by-row over a large 2D array in C/Rust dramatically faster than iterating column-by-column?",
+      "options": [
+        "Uses fewer CPU registers",
+        "Exploits spatial locality",
+        "Eliminates branch hazards",
+        "Skips ALU flag updates"
+      ],
+      "correctIndex": 1,
+      "explanation": "Row-major traversal reads adjacent memory addresses that were already pulled together into the same 64-byte L1 cache line (spatial locality), maximizing cache hits.",
+      "distractorTrap": "Thinking both loops have identical speed because they execute the same number of additions."
+    },
+    {
+      "id": "m6-l3-q3",
+      "moduleId": "module-6",
+      "lessonId": "6.3",
+      "type": "exact_computation",
+      "prompt": "In an ideal 5-stage pipeline (no hazards), each stage takes 1 clock cycle. How many total clock cycles does it take to finish 100 instructions (compared to 500 cycles non-pipelined)?",
+      "answer": "104 cycles",
+      "explanation": "Formula: `k + (N - 1) = 5 + 99 = 104` cycles (5 cycles to fill the pipeline for instruction 1, then 1 instruction retired every cycle for the remaining 99)—nearly a 5× speedup!",
+      "distractorTrap": "Answering 100 cycles (forgetting the 4-cycle pipeline fill latency) or 105 cycles."
+    }
+  ]
+}

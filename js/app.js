@@ -2,7 +2,102 @@
 (function () {
   "use strict";
 
-  const DATA = window.KEPT_DATA || { videos: [], categories: [], areas: [] };
+  let DATA = window.KEPT_DATA || { videos: [], categories: [], areas: [] };
+
+  // Dynamic on-demand asset loaders (keeps initial boot under ~150 KB)
+  const _scriptPromises = new Map();
+  const _styleLoaded = new Set();
+  function loadScriptOnce(src, attrs = {}) {
+    if (_scriptPromises.has(src)) return _scriptPromises.get(src);
+    const p = new Promise((resolve, reject) => {
+      const s = document.createElement("script");
+      s.src = src;
+      s.async = true;
+      if (attrs.crossOrigin) s.crossOrigin = attrs.crossOrigin;
+      s.onload = () => resolve();
+      s.onerror = () => {
+        _scriptPromises.delete(src);
+        reject(new Error(`Failed to load ${src}`));
+      };
+      document.head.appendChild(s);
+    });
+    _scriptPromises.set(src, p);
+    return p;
+  }
+
+  function loadStyleOnce(href, attrs = {}) {
+    if (_styleLoaded.has(href)) return;
+    _styleLoaded.add(href);
+    const l = document.createElement("link");
+    l.rel = "stylesheet";
+    l.href = href;
+    if (attrs.crossOrigin) l.crossOrigin = attrs.crossOrigin;
+    document.head.appendChild(l);
+  }
+
+  let _enginePromise = null;
+  function ensureLocalEngine() {
+    if (engine) return Promise.resolve(engine);
+    if (_enginePromise) return _enginePromise;
+    _enginePromise = (async () => {
+      if (!window.KEPT_DATA || !Array.isArray(window.KEPT_DATA.videos) || !window.KEPT_DATA.videos.length) {
+        await loadScriptOnce("/data/videos.js");
+      }
+      if (!window.Kept || !window.Kept.Engine) {
+        await loadScriptOnce("/js/engine.js");
+      }
+      DATA = window.KEPT_DATA || DATA;
+      DATA.videos = (DATA.videos || []).filter((v) => !isShort(v));
+      DATA.videos.forEach((v) => {
+        if (!loadedVideosMap.has(v.id)) loadedVideosMap.set(v.id, v);
+      });
+      if (!engine && window.Kept && window.Kept.Engine) {
+        engine = new window.Kept.Engine(DATA);
+      }
+      return engine;
+    })().catch((err) => {
+      _enginePromise = null;
+      throw err;
+    });
+    return _enginePromise;
+  }
+
+  let _coursesPromise = null;
+  function ensureCoursesLoaded() {
+    if (window.SuntubeCourses && typeof window.SuntubeCourses.renderRoute === "function") {
+      return Promise.resolve();
+    }
+    if (_coursesPromise) return _coursesPromise;
+    _coursesPromise = (async () => {
+      loadStyleOnce("https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.css", { crossOrigin: "anonymous" });
+      loadStyleOnce("/css/courses.css");
+      await Promise.all([
+        loadScriptOnce("https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.js", { crossOrigin: "anonymous" }).catch(() => {}),
+        loadScriptOnce("/data/courses.js"),
+        loadScriptOnce("/js/course-srs.js"),
+      ]);
+      await Promise.all([
+        loadScriptOnce("/js/course-labs.js"),
+        loadScriptOnce("/js/course-labs-cpu.js"),
+        loadScriptOnce("/js/course-sketch.js"),
+      ]);
+      await loadScriptOnce("/js/courses.js");
+    })().catch((err) => {
+      _coursesPromise = null;
+      throw err;
+    });
+    return _coursesPromise;
+  }
+
+  function ensurePusherLoaded() {
+    if (typeof Pusher !== "undefined") return Promise.resolve();
+    return loadScriptOnce("https://js.pusher.com/8.2.0/pusher.min.js");
+  }
+
+  function ensureAvatarsLoaded() {
+    if (window.CHANNEL_AVATARS) return Promise.resolve();
+    return loadScriptOnce("/data/channel_avatars.js").catch(() => {});
+  }
   const appEl = document.getElementById("app");
   const searchInput = document.getElementById("q");
   const searchForm = document.getElementById("search-form");
@@ -17,20 +112,16 @@
   // Scratchpad & Studio Panel Elements
   const tabBtnScratchpad = document.getElementById("tab-btn-scratchpad");
   const tabBtnRelated = document.getElementById("tab-btn-related");
+  const tabBtnPlaylist = document.getElementById("tab-btn-playlist");
   const tabContentScratchpad = document.getElementById("tab-content-scratchpad");
   const tabContentRelated = document.getElementById("tab-content-related");
+  const tabContentPlaylist = document.getElementById("tab-content-playlist");
   const scratchpadEditorWrap = document.getElementById("scratchpad-editor-wrap");
   const scratchpadLiveCanvas = document.getElementById("scratchpad-live-canvas");
-  const scratchpadSourceArea = document.getElementById("scratchpad-source-area");
-  const btnSpToggleMode = document.getElementById("btn-sp-toggle-mode");
-  const spModeLabel = document.getElementById("sp-mode-label");
   const scratchpadToolbar = document.getElementById("scratchpad-toolbar");
   const scratchpadSaveStatus = document.getElementById("scratchpad-save-status");
   const scratchpadWordCount = document.getElementById("scratchpad-word-count");
   const notesIndicator = document.getElementById("notes-indicator");
-
-  const spTabLive = document.getElementById("sp-tab-live");
-  const spTabSource = document.getElementById("sp-tab-source");
 
   // Cinema & Miniplayer Elements
   const watchBtnCinema = document.getElementById("watch-btn-cinema");
@@ -122,16 +213,43 @@
       later: true,
     },
     laterCache: {},
+    playlists: [],
+    lastPlaylistId: "",
+    savedRuntimeRanges: [],
     signalMeta: {},
     algorithm: {
       diversity: 0.35,
       depth: 0.5,
-      discovery: 0.4,
+      discovery: 0.5,
       boosts: {},
       mutes: {},
     },
     settings: { ...DEFAULT_SETTINGS },
   });
+
+  const MAX_SAVED_RUNTIME_RANGES = 8;
+  const RUNTIME_SLIDER_MAX_SEC = 180 * 60;
+
+  function normalizeSavedRuntimeRanges(list) {
+    if (!Array.isArray(list)) return [];
+    const out = [];
+    const seen = new Set();
+    for (const item of list) {
+      if (!item || typeof item !== "object") continue;
+      const rawMin = item.min === null || item.min === undefined ? null : Math.round(Number(item.min));
+      const rawMax = item.max === null || item.max === undefined ? null : Math.round(Number(item.max));
+      const min = rawMin !== null && Number.isFinite(rawMin) && rawMin > 0 && rawMin < RUNTIME_SLIDER_MAX_SEC ? rawMin : null;
+      const max = rawMax !== null && Number.isFinite(rawMax) && rawMax > 0 && rawMax <= RUNTIME_SLIDER_MAX_SEC ? rawMax : null;
+      if (min === null && max === null) continue;
+      if (min !== null && max !== null && min >= max) continue;
+      const id = `custom_${min || 0}_${max || 0}`;
+      if (seen.has(id)) continue;
+      seen.add(id);
+      out.push({ id, min, max });
+      if (out.length >= MAX_SAVED_RUNTIME_RANGES) break;
+    }
+    return out;
+  }
 
   function normalizeState(parsed) {
     if (!parsed || typeof parsed !== "object") return blankState();
@@ -149,11 +267,22 @@
       later: true,
     }, st.collapsedShelves || {});
     st.laterCache = st.laterCache && typeof st.laterCache === "object" ? st.laterCache : {};
+    st.playlists = Array.isArray(st.playlists)
+      ? st.playlists
+          .map((p) =>
+            window.SuntubePlaylists && typeof window.SuntubePlaylists.normalizePlaylistObject === "function"
+              ? window.SuntubePlaylists.normalizePlaylistObject(p)
+              : p
+          )
+          .filter(Boolean)
+      : [];
+    st.lastPlaylistId = typeof st.lastPlaylistId === "string" ? st.lastPlaylistId : "";
+    st.savedRuntimeRanges = normalizeSavedRuntimeRanges(st.savedRuntimeRanges);
     st.signalMeta = st.signalMeta && typeof st.signalMeta === "object" ? st.signalMeta : {};
     st.algorithm = Object.assign({
       diversity: 0.35,
       depth: 0.5,
-      discovery: 0.4,
+      discovery: 0.5,
       boosts: {},
       mutes: {},
     }, st.algorithm || {});
@@ -201,7 +330,7 @@
       arts: "art-music-design",
       design: "art-music-design",
       fashion: "art-music-design",
-      "gaming-challenges": "game-design-essays",
+      gaming: "game-design-essays",
       food: "food-and-drink",
       "making-things": "craft-restore",
       culture: "travel-socioculture",
@@ -213,7 +342,7 @@
       "film-tv": "anime-movies-books",
       animation: "anime-movies-books",
       fiction: "anime-movies-books",
-      entertainment: "comedy",
+      entertainment: "edutainment",
       productivity: "misc",
     };
     return aliasMap[s] || s;
@@ -323,7 +452,7 @@
       btnSerendipity.classList.add("btn-rolling");
       setTimeout(() => btnSerendipity.classList.remove("btn-rolling"), 800);
 
-      const currentId = currentWatchVideo?.id || (window.location.hash.startsWith("#/v/") ? window.location.hash.slice(4).split("?")[0] : "");
+      const currentId = currentWatchVideo?.id || (window.location.pathname.startsWith("/v/") ? window.location.pathname.slice(3).split("/")[0] : "");
       const algo = state.algorithm || {};
       const mutedSlugs = Object.keys(algo.mutes || {}).filter((k) => algo.mutes[k]);
 
@@ -394,7 +523,7 @@
 
   // Formatters
   function formatViews(n) {
-    if (!n || isNaN(n)) return "1.2K views";
+    if (!n || isNaN(n) || Number(n) <= 0) return "";
     const num = Number(n);
     if (num >= 1_000_000) return (num / 1_000_000).toFixed(1).replace(/\.0$/, "") + "M views";
     if (num >= 1_000) return (num / 1_000).toFixed(1).replace(/\.0$/, "") + "K views";
@@ -433,6 +562,20 @@
     if (days >= 1) return days === 1 ? "1 day ago" : `${days} days ago`;
     if (hr >= 1) return hr === 1 ? "1 hour ago" : `${hr} hours ago`;
     return "just now";
+  }
+
+  function isSyntheticVideoDate(dateStr) {
+    return !!dateStr && String(dateStr).startsWith("2026-11-02");
+  }
+
+  function formatVideoStats(v, sep = " • ") {
+    if (!v) return "";
+    const syntheticDate = isSyntheticVideoDate(v.published);
+    const rawViews = Number(v.views);
+    const isPlaceholderViews = syntheticDate && (rawViews === 250000 || rawViews === 500000);
+    const viewsStr = !isPlaceholderViews && rawViews > 0 ? formatViews(rawViews) : "";
+    const dateStr = v.published && !syntheticDate ? formatRelativeTime(v.published) : "";
+    return [viewsStr, dateStr].filter(Boolean).join(sep);
   }
 
   function formatDuration(sec) {
@@ -506,19 +649,6 @@
     }, actionOpt ? 4500 : 2800);
   }
 
-  // Check dataset readiness
-  if (!DATA.videos || !DATA.videos.length) {
-    appEl.innerHTML = `
-      <div style="text-align:center; padding: 80px 20px;">
-        <h2 style="font-size:24px; margin-bottom:12px;">Building curated channel catalog...</h2>
-        <p style="color:var(--yt-text-secondary); max-width:500px; margin:0 auto;">
-          The ingestion pipeline is currently pulling and scoring videos from your Google Sheets channel roster.
-          Please wait a moment and refresh.
-        </p>
-      </div>`;
-    return;
-  }
-
   // Filter out any YouTube Shorts
   function isShort(v) {
     const t = (v.title || "").toLowerCase();
@@ -538,9 +668,35 @@
   const loadedVideosMap = new Map();
   (DATA.videos || []).forEach((v) => loadedVideosMap.set(v.id, v));
 
-  // Initialize engine
-  const engine = new window.Kept.Engine(DATA);
-  const categories = DATA.categories || DATA.areas || [];
+  // Engine is lazily initialized only if offline/API fallback or Watch Party room feed needs it
+  let engine = (window.Kept && window.Kept.Engine && DATA.videos.length > 0) ? new window.Kept.Engine(DATA) : null;
+  const DEFAULT_CATEGORIES = [
+    { id: "coding-software-ai", slug: "coding-software-ai", label: "Coding / Software / AI", icon: "" },
+    { id: "maths-engineering", slug: "maths-engineering", label: "Maths / Engineering", icon: "" },
+    { id: "physics-chemistry-space", slug: "physics-chemistry-space", label: "Physics / Chemistry / Space", icon: "" },
+    { id: "video-essays", slug: "video-essays", label: "Video Essays", icon: "" },
+    { id: "history-mythology", slug: "history-mythology", label: "History / Mythology", icon: "" },
+    { id: "edutainment", slug: "edutainment", label: "Edutainment", icon: "" },
+    { id: "art-music-design", slug: "art-music-design", label: "Art / Music / Design", icon: "" },
+    { id: "philosophy-psychology", slug: "philosophy-psychology", label: "Philosophy / Psychology", icon: "" },
+    { id: "game-design-essays", slug: "game-design-essays", label: "Game Design / Essays", icon: "" },
+    { id: "gaming-challenges", slug: "gaming-challenges", label: "Gaming / Challenges", icon: "" },
+    { id: "tech-news-hardware", slug: "tech-news-hardware", label: "Tech News / Hardware", icon: "" },
+    { id: "biology-medicine", slug: "biology-medicine", label: "Biology / Medicine", icon: "" },
+    { id: "food-and-drink", slug: "food-and-drink", label: "Food & Drink", icon: "" },
+    { id: "craft-restore", slug: "craft-restore", label: "Craft / Restore", icon: "" },
+    { id: "travel-socioculture", slug: "travel-socioculture", label: "Travel / Socioculture", icon: "" },
+    { id: "world-news-geopolitics", slug: "world-news-geopolitics", label: "World News / Geopolitics", icon: "" },
+    { id: "business-law", slug: "business-law", label: "Business / Law", icon: "" },
+    { id: "sports", slug: "sports", label: "Sports", icon: "" },
+    { id: "automobiles-aviation", slug: "automobiles-aviation", label: "Automobiles / Aviation", icon: "" },
+    { id: "creepy-horror-weird", slug: "creepy-horror-weird", label: "Creepy / Horror / Weird", icon: "" },
+    { id: "anime-movies-books", slug: "anime-movies-books", label: "Anime / Movies / Books", icon: "" },
+    { id: "comedy", slug: "comedy", label: "Comedy", icon: "" },
+    { id: "stand-up-performance", slug: "stand-up-performance", label: "Stand Up / Performance", icon: "" },
+    { id: "misc", slug: "misc", label: "Misc & Curiosities", icon: "" },
+  ];
+  const categories = (DATA.categories && DATA.categories.length) ? DATA.categories : (DATA.areas && DATA.areas.length ? DATA.areas : DEFAULT_CATEGORIES.slice());
 
   function cacheLaterVideo(v) {
     if (!v || !v.id) return;
@@ -561,15 +717,28 @@
     if (v) cacheLaterVideo(v);
   });
 
-  // Sync categories dynamically from SQLite API if available
+  // Sync categories dynamically from SQLite API if available (preserving existing order to avoid chip jumping)
   async function syncCategories() {
     try {
       const res = await fetch("/api/categories");
       if (res.ok) {
         const data = await res.json();
         if (data.categories && data.categories.length) {
-          categories.length = 0;
-          categories.push(...data.categories);
+          if (categories.length === 0) {
+            categories.push(...data.categories);
+          } else {
+            const byId = new Map(data.categories.map((c) => [c.id, c]));
+            for (let i = 0; i < categories.length; i++) {
+              const updated = byId.get(categories[i].id);
+              if (updated) {
+                categories[i] = updated;
+                byId.delete(categories[i].id);
+              }
+            }
+            for (const extra of byId.values()) {
+              categories.push(extra);
+            }
+          }
           renderChips();
         }
       }
@@ -577,28 +746,373 @@
   }
   syncCategories();
 
+  const RUNTIME_BUCKETS = [
+    { id: "under10", label: "< 10m", match: (d) => d > 0 && d < 600 },
+    { id: "10_20", label: "10–20m", match: (d) => d >= 600 && d < 1200 },
+    { id: "20_45", label: "20–45m", match: (d) => d >= 1200 && d < 2700 },
+    { id: "45_90", label: "45–90m", match: (d) => d >= 2700 && d < 5400 },
+    { id: "90plus", label: "90m+", match: (d) => d >= 5400 },
+  ];
+
+  const RUNTIME_SLIDER_MIN = 0;
+  const RUNTIME_SLIDER_MAX = 180;
+  const RUNTIME_SLIDER_STEP = 5;
+
   // Active filter state
   let currentCategory = "";
-  let currentRuntimeFilter = "";
+  const currentRuntimeFilters = new Set();
+  let customRuntimeMin = null; // seconds (> 0) or null
+  let customRuntimeMax = null; // seconds (> 0) or null
   let searchQuery = "";
   let feedPage = 1;
   let isFetchingMore = false;
 
-  const runtimeFilterEl = document.getElementById("runtime-filter");
+  const runtimeFilterBtn = document.getElementById("runtime-filter-btn");
+  const runtimeFilterLabel = document.getElementById("runtime-filter-label");
+  const runtimePopover = document.getElementById("runtime-popover");
+  const runtimeClearBtn = document.getElementById("btn-runtime-clear");
   const mobileRuntimeBtn = document.getElementById("btn-mobile-runtime-filter");
   const mobileRuntimeDot = document.getElementById("mobile-runtime-dot");
   const runtimeSheet = document.getElementById("runtime-sheet");
   const runtimeSheetBackdrop = document.getElementById("runtime-sheet-backdrop");
   const closeRuntimeSheetBtn = document.getElementById("btn-close-runtime-sheet");
+  const runtimeSliderMin = document.getElementById("runtime-slider-min");
+  const runtimeSliderMax = document.getElementById("runtime-slider-max");
+  const runtimeSliderFill = document.getElementById("runtime-slider-fill");
+  const runtimeRangeReadout = document.getElementById("runtime-range-readout");
+  const mobileRuntimeSliderMin = document.getElementById("mobile-runtime-slider-min");
+  const mobileRuntimeSliderMax = document.getElementById("mobile-runtime-slider-max");
+  const mobileRuntimeSliderFill = document.getElementById("mobile-runtime-slider-fill");
+  const mobileRuntimeRangeReadout = document.getElementById("mobile-runtime-range-readout");
+  const runtimeChipGrid = document.getElementById("runtime-chip-grid");
+  const runtimeSheetOptions = document.getElementById("runtime-sheet-options");
+  const runtimeSaveRow = document.getElementById("runtime-save-row");
+  const runtimeSaveBtn = document.getElementById("btn-runtime-save");
+  const mobileRuntimeSaveRow = document.getElementById("mobile-runtime-save-row");
+  const mobileRuntimeSaveBtn = document.getElementById("btn-mobile-runtime-save");
 
-  function syncRuntimeFilterUI(val) {
-    currentRuntimeFilter = val || "";
-    if (runtimeFilterEl) runtimeFilterEl.value = currentRuntimeFilter;
-    if (mobileRuntimeDot) mobileRuntimeDot.hidden = !currentRuntimeFilter;
-    if (mobileRuntimeBtn) mobileRuntimeBtn.classList.toggle("has-filter", Boolean(currentRuntimeFilter));
-    document.querySelectorAll(".runtime-sheet-opt").forEach((opt) => {
-      opt.classList.toggle("active", (opt.getAttribute("data-runtime") || "") === currentRuntimeFilter);
+  function hasCustomRuntimeRange() {
+    return customRuntimeMin !== null || customRuntimeMax !== null;
+  }
+
+  function hasRuntimeFilter() {
+    return currentRuntimeFilters.size > 0 || hasCustomRuntimeRange();
+  }
+
+  function formatRuntimeMinutes(min, isMaxCap = false) {
+    if (min <= 0) return "0m";
+    if (isMaxCap && min >= RUNTIME_SLIDER_MAX) return "3h+";
+    if (min < 60) return `${min}m`;
+    const hrs = Math.floor(min / 60);
+    const rem = min % 60;
+    return rem === 0 ? `${hrs}h` : `${hrs}h ${rem}m`;
+  }
+
+  function formatCustomRuntimeLabel(minSec = customRuntimeMin, maxSec = customRuntimeMax) {
+    const minM = minSec !== null ? Math.round(minSec / 60) : 0;
+    const maxM = maxSec !== null ? Math.round(maxSec / 60) : RUNTIME_SLIDER_MAX;
+
+
+    if (minM > 0 && maxM < RUNTIME_SLIDER_MAX) {
+      return `${formatRuntimeMinutes(minM)}–${formatRuntimeMinutes(maxM)}`;
+    }
+    if (minM > 0) return `${formatRuntimeMinutes(minM)}+`;
+    if (maxM < RUNTIME_SLIDER_MAX) return `≤ ${formatRuntimeMinutes(maxM)}`;
+    return "Any";
+  }
+
+  function getOrderedRuntimeBuckets() {
+    return RUNTIME_BUCKETS.filter((b) => currentRuntimeFilters.has(b.id));
+  }
+
+  function matchesRuntimeFilter(durationSec) {
+    if (hasCustomRuntimeRange()) {
+      const d = durationSec || 0;
+      if (d <= 0) return false;
+      if (customRuntimeMin !== null && d < customRuntimeMin) return false;
+      if (customRuntimeMax !== null && d > customRuntimeMax) return false;
+      return true;
+    }
+    if (currentRuntimeFilters.size === 0) return true;
+    const d = durationSec || 0;
+    return RUNTIME_BUCKETS.some((b) => currentRuntimeFilters.has(b.id) && b.match(d));
+  }
+
+  function formatRuntimePillLabel() {
+    if (hasCustomRuntimeRange()) return formatCustomRuntimeLabel();
+    const selected = getOrderedRuntimeBuckets();
+    if (selected.length === 0) return "Any Length";
+    if (selected.length <= 2) return selected.map((b) => b.label).join(", ");
+    return `${selected.length} lengths`;
+  }
+
+  function syncRuntimeSliderPair(minEl, maxEl, fillEl, readoutEl) {
+    const isCustom = hasCustomRuntimeRange();
+    const minM = customRuntimeMin !== null
+      ? Math.min(RUNTIME_SLIDER_MAX - RUNTIME_SLIDER_STEP, Math.max(0, Math.round(customRuntimeMin / 60)))
+      : RUNTIME_SLIDER_MIN;
+    const maxM = customRuntimeMax !== null
+      ? Math.min(RUNTIME_SLIDER_MAX, Math.max(RUNTIME_SLIDER_STEP, Math.round(customRuntimeMax / 60)))
+      : RUNTIME_SLIDER_MAX;
+    if (minEl) {
+      minEl.value = String(minM);
+      minEl.classList.toggle("is-top", minM >= RUNTIME_SLIDER_MAX - RUNTIME_SLIDER_STEP * 2);
+    }
+    if (maxEl) {
+      maxEl.value = String(maxM);
+    }
+    if (fillEl) {
+      fillEl.style.setProperty("--range-min", `${(minM / RUNTIME_SLIDER_MAX) * 100}%`);
+      fillEl.style.setProperty("--range-max", `${(maxM / RUNTIME_SLIDER_MAX) * 100}%`);
+    }
+    if (readoutEl) {
+      readoutEl.textContent = isCustom ? formatCustomRuntimeLabel() : "Any";
+    }
+    const section = minEl ? minEl.closest(".runtime-range-section") : null;
+    if (section) section.classList.toggle("is-active", isCustom);
+  }
+
+  const SAVED_PLUS_ICON = `<svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="12" y1="5" x2="12" y2="19"></line><line x1="5" y1="12" x2="19" y2="12"></line></svg>`;
+  const SAVED_CHECK_ICON = `<svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="20 6 9 17 4 12"></polyline></svg>`;
+
+  function makeSavedRuntimeId(minSec, maxSec) {
+    return `custom_${minSec || 0}_${maxSec || 0}`;
+  }
+
+  function isCurrentCustomRangeSaved() {
+    if (!hasCustomRuntimeRange()) return false;
+    const id = makeSavedRuntimeId(customRuntimeMin, customRuntimeMax);
+    return Array.isArray(state.savedRuntimeRanges) && state.savedRuntimeRanges.some((r) => r.id === id);
+  }
+
+  function isSavedRangeActive(range) {
+    return currentRuntimeFilters.size === 0 && customRuntimeMin === range.min && customRuntimeMax === range.max;
+  }
+
+  function toggleSavedRuntimeRange(range) {
+    if (isSavedRangeActive(range)) {
+      customRuntimeMin = null;
+      customRuntimeMax = null;
+    } else {
+      currentRuntimeFilters.clear();
+      customRuntimeMin = range.min;
+      customRuntimeMax = range.max;
+    }
+    syncRuntimeFilterUI();
+  }
+
+  function saveCurrentCustomRuntimeRange() {
+    if (!hasCustomRuntimeRange() || isCurrentCustomRangeSaved()) return;
+    if (!Array.isArray(state.savedRuntimeRanges)) state.savedRuntimeRanges = [];
+    if (state.savedRuntimeRanges.length >= MAX_SAVED_RUNTIME_RANGES) {
+      showToast(`You can save up to ${MAX_SAVED_RUNTIME_RANGES} custom ranges.`);
+      return;
+    }
+    const label = formatCustomRuntimeLabel();
+    state.savedRuntimeRanges.push({
+      id: makeSavedRuntimeId(customRuntimeMin, customRuntimeMax),
+      min: customRuntimeMin,
+      max: customRuntimeMax,
     });
+    saveState();
+    renderSavedRuntimePills();
+    syncRuntimeFilterUI();
+    showToast(`Saved "${label}" pill`);
+  }
+
+  function removeSavedRuntimeRange(id) {
+    if (!Array.isArray(state.savedRuntimeRanges)) return;
+    state.savedRuntimeRanges = state.savedRuntimeRanges.filter((r) => r.id !== id);
+    saveState();
+    renderSavedRuntimePills();
+    syncRuntimeFilterUI();
+  }
+
+  function renderSavedRuntimePills() {
+    const saved = Array.isArray(state.savedRuntimeRanges) ? state.savedRuntimeRanges : [];
+    if (runtimeChipGrid) {
+      runtimeChipGrid.querySelectorAll("[data-saved-runtime-item]").forEach((el) => el.remove());
+      for (const range of saved) {
+        const label = formatCustomRuntimeLabel(range.min, range.max);
+        const pill = document.createElement("span");
+        pill.className = "runtime-chip runtime-chip--saved";
+        pill.setAttribute("data-saved-runtime-item", "1");
+        pill.setAttribute("data-saved-runtime-id", range.id);
+
+        const btn = document.createElement("button");
+        btn.type = "button";
+        btn.className = "runtime-chip-saved-btn";
+        btn.setAttribute("aria-pressed", "false");
+        btn.textContent = label;
+        btn.addEventListener("click", () => {
+          toggleSavedRuntimeRange(range);
+          closeRuntimePopover();
+          syncRuntimeUrl();
+          feedPage = 1;
+          handleRoute();
+        });
+
+        const removeBtn = document.createElement("button");
+        removeBtn.type = "button";
+        removeBtn.className = "runtime-chip-remove";
+        removeBtn.setAttribute("aria-label", `Remove saved range ${label}`);
+        removeBtn.title = "Remove saved range";
+        removeBtn.innerHTML = `<svg viewBox="0 0 24 24" width="11" height="11" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="18" y1="6" x2="6" y2="18"></line><line x1="6" y1="6" x2="18" y2="18"></line></svg>`;
+        removeBtn.addEventListener("click", (e) => {
+          e.stopPropagation();
+          removeSavedRuntimeRange(range.id);
+        });
+
+        pill.appendChild(btn);
+        pill.appendChild(removeBtn);
+        runtimeChipGrid.appendChild(pill);
+      }
+    }
+
+    if (runtimeSheetOptions) {
+      runtimeSheetOptions.querySelectorAll("[data-saved-runtime-item]").forEach((el) => el.remove());
+      for (const range of saved) {
+        const label = formatCustomRuntimeLabel(range.min, range.max);
+        const row = document.createElement("div");
+        row.className = "runtime-sheet-saved-row";
+        row.setAttribute("data-saved-runtime-item", "1");
+        row.setAttribute("data-saved-runtime-id", range.id);
+
+        const optBtn = document.createElement("button");
+        optBtn.type = "button";
+        optBtn.className = "runtime-sheet-opt runtime-sheet-opt--saved";
+        optBtn.setAttribute("aria-pressed", "false");
+        optBtn.textContent = label;
+        optBtn.addEventListener("click", () => {
+          toggleSavedRuntimeRange(range);
+          closeRuntimeSheet();
+          syncRuntimeUrl();
+          feedPage = 1;
+          handleRoute();
+        });
+
+        const removeBtn = document.createElement("button");
+        removeBtn.type = "button";
+        removeBtn.className = "runtime-sheet-saved-remove";
+        removeBtn.setAttribute("aria-label", `Remove saved range ${label}`);
+        removeBtn.title = "Remove saved range";
+        removeBtn.innerHTML = `<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="18" y1="6" x2="6" y2="18"></line><line x1="6" y1="6" x2="18" y2="18"></line></svg>`;
+        removeBtn.addEventListener("click", (e) => {
+          e.stopPropagation();
+          removeSavedRuntimeRange(range.id);
+        });
+
+        row.appendChild(optBtn);
+        row.appendChild(removeBtn);
+        runtimeSheetOptions.appendChild(row);
+      }
+    }
+  }
+
+  function syncSaveButton(rowEl, btnEl) {
+    if (!rowEl || !btnEl) return;
+    const isCustom = hasCustomRuntimeRange();
+    rowEl.hidden = !isCustom;
+    if (!isCustom) return;
+    const alreadySaved = isCurrentCustomRangeSaved();
+    btnEl.disabled = alreadySaved;
+    btnEl.classList.toggle("is-saved", alreadySaved);
+    btnEl.innerHTML = `${alreadySaved ? SAVED_CHECK_ICON : SAVED_PLUS_ICON}<span class="runtime-save-label">${alreadySaved ? "Saved as pill" : "Save as pill"}</span>`;
+  }
+
+  function syncRuntimeFilterUI() {
+    const hasFilter = hasRuntimeFilter();
+    if (runtimeFilterLabel) runtimeFilterLabel.textContent = formatRuntimePillLabel();
+    if (runtimeFilterBtn) runtimeFilterBtn.classList.toggle("has-filter", hasFilter);
+    if (runtimeClearBtn) runtimeClearBtn.hidden = !hasFilter;
+    if (mobileRuntimeDot) mobileRuntimeDot.hidden = !hasFilter;
+    if (mobileRuntimeBtn) mobileRuntimeBtn.classList.toggle("has-filter", hasFilter);
+
+    document.querySelectorAll(".runtime-chip[data-runtime]").forEach((chip) => {
+      const id = chip.getAttribute("data-runtime") || "";
+      const active = currentRuntimeFilters.has(id);
+      chip.classList.toggle("active", active);
+      chip.setAttribute("aria-pressed", active ? "true" : "false");
+    });
+
+    document.querySelectorAll(".runtime-sheet-opt[data-runtime]").forEach((opt) => {
+      const id = opt.getAttribute("data-runtime") || "";
+      const active = id ? currentRuntimeFilters.has(id) : !hasFilter;
+      opt.classList.toggle("active", active);
+      opt.setAttribute("aria-pressed", active ? "true" : "false");
+    });
+
+    syncRuntimeSliderPair(runtimeSliderMin, runtimeSliderMax, runtimeSliderFill, runtimeRangeReadout);
+    syncRuntimeSliderPair(mobileRuntimeSliderMin, mobileRuntimeSliderMax, mobileRuntimeSliderFill, mobileRuntimeRangeReadout);
+
+    const saved = Array.isArray(state.savedRuntimeRanges) ? state.savedRuntimeRanges : [];
+    const savedById = new Map(saved.map((r) => [r.id, r]));
+    document.querySelectorAll("[data-saved-runtime-id]").forEach((el) => {
+      const id = el.getAttribute("data-saved-runtime-id") || "";
+      const range = savedById.get(id);
+      const active = !!(range && isSavedRangeActive(range));
+      const desktopBtn = el.querySelector(".runtime-chip-saved-btn");
+      if (desktopBtn) {
+        el.classList.toggle("active", active);
+        desktopBtn.setAttribute("aria-pressed", active ? "true" : "false");
+      }
+      const mobileBtn = el.querySelector(".runtime-sheet-opt--saved");
+      if (mobileBtn) {
+        mobileBtn.classList.toggle("active", active);
+        mobileBtn.setAttribute("aria-pressed", active ? "true" : "false");
+      }
+    });
+
+    syncSaveButton(runtimeSaveRow, runtimeSaveBtn);
+    syncSaveButton(mobileRuntimeSaveRow, mobileRuntimeSaveBtn);
+  }
+
+  function toggleRuntimeBucket(val) {
+    customRuntimeMin = null;
+    customRuntimeMax = null;
+    if (!val) {
+      currentRuntimeFilters.clear();
+    } else if (currentRuntimeFilters.has(val)) {
+      currentRuntimeFilters.delete(val);
+    } else if (RUNTIME_BUCKETS.some((b) => b.id === val)) {
+      currentRuntimeFilters.add(val);
+      if (currentRuntimeFilters.size === RUNTIME_BUCKETS.length) {
+        currentRuntimeFilters.clear();
+      }
+    }
+    syncRuntimeFilterUI();
+  }
+
+  const topicDockBtn = document.getElementById("topic-dock-btn");
+  const topicDockLabel = document.getElementById("topic-dock-label");
+  const topicPopover = document.getElementById("topic-popover");
+  const topicClearBtn = document.getElementById("btn-topic-clear");
+  const dockShuffleBtn = document.getElementById("btn-dock-shuffle");
+
+  function closeTopicPopover() {
+    if (topicPopover) topicPopover.hidden = true;
+    if (topicDockBtn) topicDockBtn.setAttribute("aria-expanded", "false");
+  }
+
+  function openTopicPopover() {
+    closeRuntimePopover();
+    if (chipsBar) {
+      chipsBar.style.display = "";
+      if (!chipsBar.children.length) renderChips();
+    }
+    if (topicPopover) topicPopover.hidden = false;
+    if (topicDockBtn) topicDockBtn.setAttribute("aria-expanded", "true");
+  }
+
+  function closeRuntimePopover() {
+    if (runtimePopover) runtimePopover.hidden = true;
+    if (runtimeFilterBtn) runtimeFilterBtn.setAttribute("aria-expanded", "false");
+  }
+
+  function openRuntimePopover() {
+    closeTopicPopover();
+    if (runtimePopover) runtimePopover.hidden = false;
+    if (runtimeFilterBtn) runtimeFilterBtn.setAttribute("aria-expanded", "true");
   }
 
   function closeRuntimeSheet() {
@@ -613,13 +1127,168 @@
     if (mobileRuntimeBtn) mobileRuntimeBtn.setAttribute("aria-expanded", "true");
   }
 
-  if (runtimeFilterEl) {
-    runtimeFilterEl.addEventListener("change", () => {
-      syncRuntimeFilterUI(runtimeFilterEl.value);
+  if (topicDockBtn) {
+    topicDockBtn.addEventListener("click", (e) => {
+      e.stopPropagation();
+      if (topicPopover && !topicPopover.hidden) closeTopicPopover();
+      else openTopicPopover();
+    });
+  }
+
+  if (topicClearBtn) {
+    topicClearBtn.addEventListener("click", () => {
+      closeTopicPopover();
+      setCategory("");
+    });
+  }
+
+  if (dockShuffleBtn) {
+    dockShuffleBtn.addEventListener("click", () => {
+      dockShuffleBtn.classList.add("is-spinning");
+      setTimeout(() => dockShuffleBtn.classList.remove("is-spinning"), 350);
+      window.scrollTo({ top: 0, behavior: "smooth" });
       feedPage = 1;
       handleRoute();
     });
   }
+
+  if (runtimeFilterBtn) {
+    runtimeFilterBtn.addEventListener("click", (e) => {
+      e.stopPropagation();
+      if (runtimePopover && !runtimePopover.hidden) closeRuntimePopover();
+      else openRuntimePopover();
+    });
+  }
+
+  document.addEventListener("click", (e) => {
+    const target = e.target;
+    if (runtimePopover && !runtimePopover.hidden) {
+      if (!runtimePopover.contains(target) && (!runtimeFilterBtn || !runtimeFilterBtn.contains(target))) {
+        closeRuntimePopover();
+      }
+    }
+    if (topicPopover && !topicPopover.hidden) {
+      if (!topicPopover.contains(target) && (!topicDockBtn || !topicDockBtn.contains(target))) {
+        closeTopicPopover();
+      }
+    }
+  });
+
+  document.addEventListener("keydown", (e) => {
+    if (e.key === "Escape") {
+      if (runtimePopover && !runtimePopover.hidden) closeRuntimePopover();
+      if (topicPopover && !topicPopover.hidden) closeTopicPopover();
+      if (runtimeSheet && !runtimeSheet.hidden) closeRuntimeSheet();
+    }
+  });
+
+  function syncRuntimeUrl() {
+    const url = new URL(window.location.href);
+    const ordered = getOrderedRuntimeBuckets().map((b) => b.id);
+    if (hasCustomRuntimeRange()) {
+      url.searchParams.delete("dur");
+      if (customRuntimeMin !== null) url.searchParams.set("min_dur", String(customRuntimeMin));
+      else url.searchParams.delete("min_dur");
+      if (customRuntimeMax !== null) url.searchParams.set("max_dur", String(customRuntimeMax));
+      else url.searchParams.delete("max_dur");
+    } else if (ordered.length > 0) {
+      url.searchParams.set("dur", ordered.join(","));
+      url.searchParams.delete("min_dur");
+      url.searchParams.delete("max_dur");
+    } else {
+      url.searchParams.delete("dur");
+      url.searchParams.delete("min_dur");
+      url.searchParams.delete("max_dur");
+    }
+    const nextPath = `${url.pathname}${url.search}`;
+    if (nextPath !== `${window.location.pathname}${window.location.search}`) {
+      replaceAppState(nextPath);
+    }
+  }
+
+  function buildFeedPath(basePath, catId) {
+    const params = new URLSearchParams();
+    if (catId) params.set("category", catId);
+    if (hasCustomRuntimeRange()) {
+      if (customRuntimeMin !== null) params.set("min_dur", String(customRuntimeMin));
+      if (customRuntimeMax !== null) params.set("max_dur", String(customRuntimeMax));
+    } else {
+      const ordered = getOrderedRuntimeBuckets().map((b) => b.id);
+      if (ordered.length > 0) params.set("dur", ordered.join(","));
+    }
+    const qs = params.toString();
+    return qs ? `${basePath}?${qs}` : basePath;
+  }
+
+  function bindRuntimeSliderPair(minEl, maxEl) {
+    if (!minEl || !maxEl) return;
+    const onInput = (movedMin) => {
+      let minV = parseInt(minEl.value, 10) || 0;
+      let maxV = parseInt(maxEl.value, 10) || RUNTIME_SLIDER_MAX;
+      if (minV > maxV - RUNTIME_SLIDER_STEP) {
+        if (movedMin) {
+          minV = Math.max(RUNTIME_SLIDER_MIN, maxV - RUNTIME_SLIDER_STEP);
+          minEl.value = String(minV);
+        } else {
+          maxV = Math.min(RUNTIME_SLIDER_MAX, minV + RUNTIME_SLIDER_STEP);
+          maxEl.value = String(maxV);
+        }
+      }
+      currentRuntimeFilters.clear();
+      customRuntimeMin = minV > RUNTIME_SLIDER_MIN ? minV * 60 : null;
+      customRuntimeMax = maxV < RUNTIME_SLIDER_MAX ? maxV * 60 : null;
+      syncRuntimeFilterUI();
+    };
+    const onChange = () => {
+      syncRuntimeUrl();
+      feedPage = 1;
+      handleRoute();
+    };
+    minEl.addEventListener("input", () => onInput(true));
+    maxEl.addEventListener("input", () => onInput(false));
+    minEl.addEventListener("change", onChange);
+    maxEl.addEventListener("change", onChange);
+  }
+
+  bindRuntimeSliderPair(runtimeSliderMin, runtimeSliderMax);
+  bindRuntimeSliderPair(mobileRuntimeSliderMin, mobileRuntimeSliderMax);
+
+  if (runtimeSaveBtn) {
+    runtimeSaveBtn.addEventListener("click", (e) => {
+      e.stopPropagation();
+      saveCurrentCustomRuntimeRange();
+    });
+  }
+
+  if (mobileRuntimeSaveBtn) {
+    mobileRuntimeSaveBtn.addEventListener("click", (e) => {
+      e.stopPropagation();
+      saveCurrentCustomRuntimeRange();
+    });
+  }
+
+  renderSavedRuntimePills();
+
+  if (runtimeClearBtn) {
+    runtimeClearBtn.addEventListener("click", () => {
+      toggleRuntimeBucket("");
+      closeRuntimePopover();
+      syncRuntimeUrl();
+      feedPage = 1;
+      handleRoute();
+    });
+  }
+
+  document.querySelectorAll(".runtime-chip").forEach((chip) => {
+    chip.addEventListener("click", () => {
+      const val = chip.getAttribute("data-runtime") || "";
+      toggleRuntimeBucket(val);
+      closeRuntimePopover();
+      syncRuntimeUrl();
+      feedPage = 1;
+      handleRoute();
+    });
+  });
 
   if (mobileRuntimeBtn) {
     mobileRuntimeBtn.addEventListener("click", (e) => {
@@ -635,8 +1304,8 @@
   document.querySelectorAll(".runtime-sheet-opt").forEach((opt) => {
     opt.addEventListener("click", () => {
       const val = opt.getAttribute("data-runtime") || "";
-      syncRuntimeFilterUI(val);
-      closeRuntimeSheet();
+      toggleRuntimeBucket(val);
+      if (!val) closeRuntimeSheet();
       feedPage = 1;
       handleRoute();
     });
@@ -672,13 +1341,25 @@
     window.addEventListener("resize", updateChipScrollButtons);
   }
 
-  // Render Top Sticky Category Chips
+  // Render Topic Grid in Discovery Dock
   function renderChips() {
-    if (!chipsBar) return;
     const items = [
-      { id: "", label: "All" },
+      { id: "", label: "All Topics" },
       ...categories.map((c) => ({ id: c.id, label: c.label, icon: c.icon })),
     ];
+
+    const activeItem = items.find((item) => item.id === currentCategory);
+    if (topicDockLabel) {
+      topicDockLabel.textContent = activeItem ? activeItem.label : "All Topics";
+    }
+    if (topicDockBtn) {
+      topicDockBtn.classList.toggle("has-filter", Boolean(currentCategory));
+    }
+    if (topicClearBtn) {
+      topicClearBtn.hidden = !currentCategory;
+    }
+
+    if (!chipsBar) return;
 
     chipsBar.innerHTML = items
       .map((item) => {
@@ -690,50 +1371,269 @@
     chipsBar.querySelectorAll(".chip-btn").forEach((btn) => {
       btn.addEventListener("click", () => {
         const cat = btn.getAttribute("data-cat");
+        closeTopicPopover();
         setCategory(cat);
       });
     });
-
-    setTimeout(() => {
-      updateChipScrollButtons();
-      const activeBtn = chipsBar.querySelector(".chip-btn.active");
-      if (activeBtn) {
-        activeBtn.scrollIntoView({ behavior: "smooth", inline: "center", block: "nearest" });
-      }
-    }, 50);
   }
 
   // Render Dedicated Categories Directory View
   function renderCategoriesPage() {
     if (chipsWrapper) chipsWrapper.style.display = "none";
-    if (watchView) watchView.hidden = true;
-    if (appEl) {
-      appEl.hidden = false;
-      appEl.innerHTML = `
-        <div class="categories-directory-view">
-          <div class="categories-dir-header">
-            <h2>Explore Categories</h2>
-            <p>Curated channels across 24 disciplines of craft, science, philosophy, and longform essays.</p>
-          </div>
-          <div class="categories-cards-grid">
-            ${categories.map((c) => `
-              <a href="#/?category=${encodeURIComponent(c.id)}" class="category-card" data-cat="${esc(c.id)}">
-                <div class="cat-card-icon">
-                  <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-                    <path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"></path>
-                    <path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z"></path>
-                  </svg>
-                </div>
-                <div class="cat-card-body">
-                  <h3>${esc(c.label)}</h3>
-                  <p>Browse collection</p>
-                </div>
-              </a>
-            `).join("")}
-          </div>
+    if (watchView && !watchView.classList.contains("miniplayer-mode")) watchView.hidden = true;
+    if (!appEl) return;
+    appEl.hidden = false;
+
+    const DOMAIN_GROUPS = [
+      {
+        title: "Sciences & Systems",
+        slugs: ["coding-software-ai", "maths-engineering", "physics-chemistry-space", "biology-medicine", "tech-news-hardware", "automobiles-aviation"],
+      },
+      {
+        title: "Humanities & World",
+        slugs: ["video-essays", "history-mythology", "philosophy-psychology", "world-news-geopolitics", "business-law", "edutainment"],
+      },
+      {
+        title: "Arts, Stories & Play",
+        slugs: ["art-music-design", "anime-movies-books", "game-design-essays", "gaming-challenges", "comedy", "stand-up-performance", "creepy-horror-weird"],
+      },
+      {
+        title: "Craft, Life & Curiosities",
+        slugs: ["craft-restore", "food-and-drink", "travel-socioculture", "sports", "misc"],
+      },
+    ];
+
+    const statsBySlug = new Map();
+    const ensureStat = (slug) => {
+      if (!statsBySlug.has(slug)) {
+        statsBySlug.set(slug, {
+          channelCount: 0,
+          videoCount: 0,
+          localVideoCount: 0,
+          channels: [],
+          thumbs: [],
+          thumbChannels: new Set(),
+        });
+      }
+      return statsBySlug.get(slug);
+    };
+
+    const allChannels = (cachedChannels && cachedChannels.length > 0)
+      ? cachedChannels
+      : ((typeof window !== "undefined" && Array.isArray(window.SUNTUBE_CHANNELS) && window.SUNTUBE_CHANNELS) || []);
+
+    for (const ch of allChannels) {
+      const slug = getCanonicalSlug(ch) || ch.categorySlug || "misc";
+      const st = ensureStat(slug);
+      st.channelCount += 1;
+      const vCount = Number(ch.videoCount || 0);
+      st.videoCount += vCount;
+      const avatar = ch.avatar || (window.CHANNEL_AVATARS && (window.CHANNEL_AVATARS[ch.name] || window.CHANNEL_AVATARS[ch.id])) || "";
+      if (ch.name) {
+        st.channels.push({ name: ch.name, avatar, videoCount: vCount });
+      }
+    }
+
+    for (const st of statsBySlug.values()) {
+      st.channels.sort((a, b) => {
+        const avDiff = (b.avatar ? 1 : 0) - (a.avatar ? 1 : 0);
+        if (avDiff !== 0) return avDiff;
+        return b.videoCount - a.videoCount;
+      });
+    }
+
+    const videosList = (DATA && Array.isArray(DATA.videos)) ? DATA.videos : [];
+    const fallbackThumbsBySlug = new Map();
+    for (const v of videosList) {
+      const slug = getCanonicalSlug(v) || "misc";
+      const st = ensureStat(slug);
+      st.localVideoCount += 1;
+      const thumb = v.thumb || (v.id ? `https://i.ytimg.com/vi/${encodeURIComponent(v.id)}/hqdefault.jpg` : "");
+      if (!thumb) continue;
+      if (st.thumbs.length < 3) {
+        const chKey = (v.channel || "").toLowerCase().trim();
+        if (!chKey || !st.thumbChannels.has(chKey)) {
+          st.thumbs.push(thumb);
+          if (chKey) st.thumbChannels.add(chKey);
+        } else {
+          if (!fallbackThumbsBySlug.has(slug)) fallbackThumbsBySlug.set(slug, []);
+          if (fallbackThumbsBySlug.get(slug).length < 3) fallbackThumbsBySlug.get(slug).push(thumb);
+        }
+      }
+    }
+    for (const [slug, extras] of fallbackThumbsBySlug.entries()) {
+      const st = ensureStat(slug);
+      for (const thumb of extras) {
+        if (st.thumbs.length >= 3) break;
+        if (!st.thumbs.includes(thumb)) st.thumbs.push(thumb);
+      }
+    }
+
+    const catById = new Map(categories.map((c) => [c.id, c]));
+    const assigned = new Set();
+    const groupsToRender = DOMAIN_GROUPS.map((g) => {
+      const items = [];
+      for (const slug of g.slugs) {
+        if (catById.has(slug) && !assigned.has(slug)) {
+          items.push(catById.get(slug));
+          assigned.add(slug);
+        }
+      }
+      return { title: g.title, items };
+    });
+    const unmapped = categories.filter((c) => !assigned.has(c.id));
+    if (unmapped.length > 0) {
+      groupsToRender[groupsToRender.length - 1].items.push(...unmapped);
+    }
+
+    const taste = computeUserTaste();
+    const algo = state.algorithm || {};
+    const boosts = algo.boosts || {};
+    const mutes = algo.mutes || {};
+
+    const FLAGSHIP_SLUGS = ["video-essays", "physics-chemistry-space", "history-mythology"];
+    const scoredCats = categories
+      .filter((c) => !mutes[c.id])
+      .map((c) => ({
+        cat: c,
+        score: (taste.catTally[c.id] || 0) + (boosts[c.id] ? 3 : 0),
+      }))
+      .sort((a, b) => b.score - a.score);
+
+    const hasPersonalTaste = scoredCats.some((x) => x.score > 0);
+    const spotlightCats = [];
+    const spotlightIds = new Set();
+
+    if (hasPersonalTaste) {
+      for (const x of scoredCats) {
+        if (x.score <= 0 || spotlightCats.length >= 3) break;
+        spotlightCats.push(x.cat);
+        spotlightIds.add(x.cat.id);
+      }
+    }
+    for (const slug of FLAGSHIP_SLUGS) {
+      if (spotlightCats.length >= 3) break;
+      const c = catById.get(slug);
+      if (c && !spotlightIds.has(c.id) && !mutes[c.id]) {
+        spotlightCats.push(c);
+        spotlightIds.add(c.id);
+      }
+    }
+    for (const c of categories) {
+      if (spotlightCats.length >= 3) break;
+      if (!spotlightIds.has(c.id)) {
+        spotlightCats.push(c);
+        spotlightIds.add(c.id);
+      }
+    }
+
+    const renderAvatarRow = (channels, maxAvatars = 4, maxNames = 2) => {
+      if (!channels || channels.length === 0) return "";
+      const withAvatars = channels.filter((ch) => ch.avatar).slice(0, maxAvatars);
+      const names = channels.slice(0, maxNames).map((ch) => esc(ch.name)).join(", ");
+      const avatarsHtml = withAvatars.length
+        ? `<div class="cat-avatar-stack">${withAvatars.map((ch) => `<img src="${esc(ch.avatar)}" alt="${esc(ch.name)}" loading="lazy" referrerpolicy="no-referrer" onerror="this.style.display='none'" />`).join("")}</div>`
+        : "";
+      return `
+        <div class="cat-avatar-row">
+          ${avatarsHtml}
+          <span class="cat-creator-names">${names}</span>
         </div>
       `;
-    }
+    };
+
+    const totalChannels = allChannels.length;
+
+    const spotlightHtml = spotlightCats.length ? `
+      <section class="cat-spotlight-section">
+        <div class="cat-section-heading">
+          <div>
+            <span class="cat-section-eyebrow">${hasPersonalTaste ? "Personalized" : "Featured"}</span>
+            <h3>${hasPersonalTaste ? "Your Top Disciplines" : "Editorial Spotlight"}</h3>
+          </div>
+          <p class="cat-section-sub">${hasPersonalTaste ? "Based on your watch history, likes, notes, and boosts" : "Flagship disciplines to start exploring"}</p>
+        </div>
+        <div class="cat-spotlight-bento">
+          ${spotlightCats.map((c, idx) => {
+            const st = statsBySlug.get(c.id) || { channelCount: 0, videoCount: 0, localVideoCount: 0, channels: [], thumbs: [] };
+            const vidCount = st.videoCount || st.localVideoCount;
+            const heroThumb = st.thumbs[0] || "";
+            const badgeText = boosts[c.id] ? "Boosted" : (hasPersonalTaste && (taste.catTally[c.id] || 0) > 0 ? "Top Pick" : "Spotlight");
+            return `
+              <a href="/?category=${encodeURIComponent(c.id)}" class="cat-spotlight-card${idx === 0 ? " cat-spotlight-card--lead" : ""}" data-cat="${esc(c.id)}">
+                <div class="cat-spotlight-bg">
+                  ${heroThumb ? `<img src="${esc(heroThumb)}" alt="" loading="lazy" referrerpolicy="no-referrer" />` : ""}
+                  <div class="cat-spotlight-scrim"></div>
+                </div>
+                <div class="cat-spotlight-content">
+                  <div class="cat-spotlight-top">
+                    <span class="cat-spotlight-badge">${badgeText}</span>
+                    <span class="cat-spotlight-arrow" aria-hidden="true">→</span>
+                  </div>
+                  <div class="cat-spotlight-bottom">
+                    <h4>${esc(c.label)}</h4>
+                    <div class="cat-spotlight-meta">${st.channelCount} channels · ${vidCount.toLocaleString()} videos</div>
+                    ${renderAvatarRow(st.channels, 4, 2)}
+                  </div>
+                </div>
+              </a>
+            `;
+          }).join("")}
+        </div>
+      </section>
+    ` : "";
+
+    const domainsHtml = groupsToRender
+      .filter((g) => g.items.length > 0)
+      .map((g) => `
+        <section class="cat-domain-section">
+          <div class="cat-domain-header">
+            <h3>${esc(g.title)}</h3>
+            <div class="cat-domain-rule"></div>
+            <span class="cat-domain-count">${g.items.length}</span>
+          </div>
+          <div class="categories-cards-grid">
+            ${g.items.map((c) => {
+              const st = statsBySlug.get(c.id) || { channelCount: 0, videoCount: 0, localVideoCount: 0, channels: [], thumbs: [] };
+              const vidCount = st.videoCount || st.localVideoCount;
+              const isBoosted = Boolean(boosts[c.id]);
+              const isMuted = Boolean(mutes[c.id]);
+              const thumbs = st.thumbs;
+              const mosaicCls = thumbs.length >= 3 ? "cat-mosaic" : (thumbs.length === 2 ? "cat-mosaic cat-mosaic--two" : "cat-mosaic cat-mosaic--single");
+              const statusPill = isBoosted
+                ? `<span class="cat-status-pill is-boosted">Boosted</span>`
+                : (isMuted ? `<span class="cat-status-pill is-muted">Muted</span>` : "");
+              return `
+                <a href="/?category=${encodeURIComponent(c.id)}" class="category-card${isBoosted ? " is-boosted" : ""}${isMuted ? " is-muted" : ""}" data-cat="${esc(c.id)}">
+                  <div class="cat-card-visual">
+                    <div class="${mosaicCls}">
+                      ${thumbs.slice(0, 3).map((t) => `<img src="${esc(t)}" alt="" loading="lazy" referrerpolicy="no-referrer" />`).join("")}
+                    </div>
+                    <div class="cat-card-visual-scrim"></div>
+                    ${statusPill}
+                  </div>
+                  <div class="cat-card-body">
+                    <h3>${esc(c.label)}</h3>
+                    <div class="cat-card-meta">${st.channelCount} channels · ${vidCount.toLocaleString()} videos</div>
+                    ${renderAvatarRow(st.channels, 4, 2)}
+                  </div>
+                </a>
+              `;
+            }).join("")}
+          </div>
+        </section>
+      `).join("");
+
+    appEl.innerHTML = `
+      <div class="categories-directory-view">
+        <div class="categories-dir-header">
+          <h2>Explore Categories</h2>
+          <p>${categories.length} disciplines${totalChannels ? ` · ${totalChannels.toLocaleString()} curated channels` : ""} across science, cinema, philosophy, and craft.</p>
+        </div>
+        ${spotlightHtml}
+        ${domainsHtml}
+      </div>
+    `;
   }
 
   // Channels Directory State & Helpers
@@ -756,41 +1656,40 @@
   }
 
   // Render Dedicated Channels Directory View
+  const channelsDirState = { search: "", cat: "", sort: "added" };
+
   async function renderChannelsPage() {
     if (chipsWrapper) chipsWrapper.style.display = "none";
-    if (watchView) watchView.hidden = true;
+    if (watchView && !watchView.classList.contains("miniplayer-mode")) watchView.hidden = true;
     if (!appEl) return;
     appEl.hidden = false;
 
-    const allChannels = await getChannelsList();
-    let currentSearch = "";
-    let currentCat = "";
-    let currentSort = "added";
+    const allChannels = (await Promise.all([getChannelsList(), ensureAvatarsLoaded()]))[0];
 
     function getFilteredChannels() {
       let list = allChannels.slice();
-      if (currentCat) {
-        list = list.filter((ch) => ch.categorySlug === currentCat || ch.category === currentCat);
+      if (channelsDirState.cat) {
+        list = list.filter((ch) => getCanonicalSlug(ch) === channelsDirState.cat || ch.categorySlug === channelsDirState.cat || ch.category === channelsDirState.cat);
       }
-      if (currentSearch) {
-        const q = currentSearch.toLowerCase().trim();
+      if (channelsDirState.search) {
+        const q = channelsDirState.search.toLowerCase().trim();
         list = list.filter((ch) =>
           (ch.name && ch.name.toLowerCase().includes(q)) ||
           (ch.handle && ch.handle.toLowerCase().includes(q)) ||
           (ch.category && ch.category.toLowerCase().includes(q))
         );
       }
-      if (currentSort === "added") {
+      if (channelsDirState.sort === "added") {
         // Sort strictly by when the channel was added into FMHYTube (newest additions first)
         list.sort((a, b) => (b.addedOrder || b.firstRowid || 0) - (a.addedOrder || a.firstRowid || 0));
-      } else if (currentSort === "oldest") {
+      } else if (channelsDirState.sort === "oldest") {
         // Original roster additions first
         list.sort((a, b) => (a.addedOrder || a.firstRowid || 0) - (b.addedOrder || b.firstRowid || 0));
-      } else if (currentSort === "videos") {
+      } else if (channelsDirState.sort === "videos") {
         list.sort((a, b) => (b.videoCount || 0) - (a.videoCount || 0));
-      } else if (currentSort === "az") {
+      } else if (channelsDirState.sort === "az") {
         list.sort((a, b) => (a.name || "").localeCompare(b.name || ""));
-      } else if (currentSort === "za") {
+      } else if (channelsDirState.sort === "za") {
         list.sort((a, b) => (b.name || "").localeCompare(a.name || ""));
       }
       return list;
@@ -823,12 +1722,14 @@
           : `<div class="channel-card-avatar-fallback">${esc(initial)}</div>`;
 
         const isNewWave = ch.dateAdded && ch.dateAdded >= "2026-11-13";
+        const isFmhyBrand = document.documentElement.classList.contains("brand-fmhy");
+        const activeBrandName = isFmhyBrand ? "fmhytube" : "suntube";
         const addedBadgeHtml = ch.dateLabel
-          ? `<span class="channel-card-added-badge ${isNewWave ? "recent-wave" : ""}" title="Added to FMHYTube on ${esc(ch.dateAdded)}">Added ${esc(ch.dateLabel)}</span>`
+          ? `<span class="channel-card-added-badge ${isNewWave ? "recent-wave" : ""}" title="Added to ${activeBrandName} on ${esc(ch.dateAdded)}">Added ${esc(ch.dateLabel)}</span>`
           : "";
 
         return `
-          <a href="#/channel/${encodeURIComponent(ch.name)}" class="channel-card" data-action="channel" data-channel="${esc(ch.name)}">
+          <a href="/channel/${encodeURIComponent(ch.name)}" class="channel-card" data-action="channel" data-channel="${esc(ch.name)}">
             ${avatarHtml}
             <div class="channel-card-body">
               <div class="channel-card-name-row">
@@ -867,7 +1768,7 @@
             ${categories.map((c) => `<option value="${esc(c.id)}">${esc(c.label)}</option>`).join("")}
           </select>
           <select id="channels-sort-select" class="channels-select" aria-label="Sort channels">
-            <option value="added">Recently Added to FMHYTube</option>
+            <option value="added">Recently Added</option>
             <option value="oldest">Original Roster First</option>
             <option value="videos">Most Videos</option>
             <option value="az">Name (A → Z)</option>
@@ -879,30 +1780,33 @@
       </div>
     `;
 
-    renderCards();
-
     const searchInputEl = document.getElementById("channels-search-input");
     const catSelectEl = document.getElementById("channels-cat-select");
     const sortSelectEl = document.getElementById("channels-sort-select");
 
     if (searchInputEl) {
+      searchInputEl.value = channelsDirState.search;
       searchInputEl.addEventListener("input", (e) => {
-        currentSearch = e.target.value;
+        channelsDirState.search = e.target.value;
         renderCards();
       });
     }
     if (catSelectEl) {
+      catSelectEl.value = channelsDirState.cat;
       catSelectEl.addEventListener("change", (e) => {
-        currentCat = e.target.value;
+        channelsDirState.cat = e.target.value;
         renderCards();
       });
     }
     if (sortSelectEl) {
+      sortSelectEl.value = channelsDirState.sort;
       sortSelectEl.addEventListener("change", (e) => {
-        currentSort = e.target.value;
+        channelsDirState.sort = e.target.value;
         renderCards();
       });
     }
+
+    renderCards();
   }
 
   // Dedicated Channel Page (Video Feed + Header)
@@ -913,7 +1817,7 @@
 
   async function renderChannelPage(channelName) {
     if (chipsWrapper) chipsWrapper.style.display = "none";
-    if (watchView) watchView.hidden = true;
+    if (watchView && !watchView.classList.contains("miniplayer-mode")) watchView.hidden = true;
     if (!appEl) return;
     appEl.hidden = false;
 
@@ -922,7 +1826,7 @@
     channelFeedLoading = false;
     channelFeedHasMore = false;
 
-    const allChannels = await getChannelsList();
+    const allChannels = (await Promise.all([getChannelsList(), ensureAvatarsLoaded()]))[0];
     const cleanTarget = channelName.toLowerCase().trim();
     const chMeta = allChannels.find((c) =>
       (c.name && c.name.toLowerCase() === cleanTarget) ||
@@ -998,10 +1902,10 @@
     const backBtn = document.getElementById("channel-back-btn");
     if (backBtn) {
       backBtn.onclick = () => {
-        if (lastBrowseHash && lastBrowseHash !== window.location.hash) {
-          window.location.hash = lastBrowseHash;
+        if (currentHistoryIdx > 0) {
+          window.history.back();
         } else {
-          window.location.hash = "#/channels";
+          navigateToPath(lastPreChannelPath || "/channels");
         }
       };
     }
@@ -1083,11 +1987,12 @@
   }
 
   function setCategory(catId) {
+    window.scrollTo({ top: 0, behavior: "smooth" });
     currentCategory = catId;
     const catObj = (categories || []).find((c) => c.id === catId);
     const catLabel = catObj ? catObj.label : "All";
     if (partyState && partyState.inParty && partyState.roomId) {
-      window.location.hash = catId ? `#/party/${partyState.roomId}?category=${encodeURIComponent(catId)}` : `#/party/${partyState.roomId}`;
+      navigateToPath(buildFeedPath(`/party/${partyState.roomId}`, catId));
       sendParty({
         type: "party:feed_filter",
         roomId: partyState.roomId,
@@ -1095,7 +2000,7 @@
         categoryLabel: catLabel,
       });
     } else {
-      window.location.hash = catId ? `#/?category=${encodeURIComponent(catId)}` : `#/`;
+      navigateToPath(buildFeedPath("/", catId));
     }
     renderChips();
     if (partyState && partyState.inParty) renderPartyShelf();
@@ -1263,16 +2168,19 @@
     return startSec && startSec > 0 ? `${base}?t=${Math.floor(startSec)}` : base;
   }
 
-  function renderVideoCard(v) {
+  function renderVideoCard(v, idx = 99) {
     const liked = (state.likes || []).includes(v.id);
     const saved = (state.later || []).includes(v.id);
+    const inPlaylist = window.SuntubePlaylists ? window.SuntubePlaylists.isVideoInAnyPlaylist(v.id) : false;
     const durationLabel = v.duration ? formatDuration(v.duration) : "";
-    const pubYear = v.published ? new Date(v.published).getFullYear() : null;
+    const rawPub = v.published ? String(v.published) : "";
+    const isSyntheticBulkDate = rawPub.startsWith("2026-11-02");
+    const pubYear = !isSyntheticBulkDate && rawPub ? new Date(rawPub).getFullYear() : null;
     const yearStr = pubYear && pubYear >= 2005 && pubYear <= 2030 ? String(pubYear) : "";
 
     const resolvedAvatar = v.channelAvatar || v.channel_avatar || (window.CHANNEL_AVATARS && (window.CHANNEL_AVATARS[v.channel_id] || window.CHANNEL_AVATARS[v.channel] || window.CHANNEL_AVATARS[v.channel_handle]));
     const avatarHtml = resolvedAvatar
-      ? `<img class="channel-avatar" src="${esc(resolvedAvatar)}" alt="" loading="lazy" onerror="this.style.display='none';this.nextElementSibling.style.display='flex';" />
+      ? `<img class="channel-avatar" src="${esc(resolvedAvatar)}" alt="" loading="lazy" referrerpolicy="no-referrer" onerror="this.style.display='none';this.nextElementSibling.style.display='flex';" />
          <div class="channel-avatar-fallback" style="display:none;">${esc(v.channel.charAt(0))}</div>`
       : `<div class="channel-avatar-fallback">${esc(v.channel.charAt(0))}</div>`;
 
@@ -1314,7 +2222,8 @@
               class="card-thumb"
               src="${esc(thumbSrc(v.id, v.thumb || `https://i.ytimg.com/vi/${v.id}/hqdefault.jpg`))}"
               alt="${esc(v.title)}"
-              loading="lazy"
+              loading="${idx < 4 ? "eager" : "lazy"}"
+              ${idx < 4 ? "fetchpriority=\"high\"" : ""}
               decoding="async"
               onerror="if(!this.dataset.fb){this.dataset.fb='1';this.src='${esc(v.thumb || `https://i.ytimg.com/vi/${esc(v.id)}/hqdefault.jpg`)}';}else{this.onerror=null;this.src='https://i.ytimg.com/vi/${esc(v.id)}/hqdefault.jpg';}"
             />
@@ -1338,6 +2247,13 @@
                   ? `<path d="M9 16.2L4.8 12l-1.4 1.4L9 19 21 7l-1.4-1.4L9 16.2z"/>`
                   : `<path d="M19 13h-6v6h-2v-6H5v-2h6V5h2v6h6v2z"/>`}
               </svg>
+            </button>
+            <button class="quick-btn ${inPlaylist ? "active" : ""}" data-action="playlist-popover" data-id="${esc(
+      v.id
+    )}" title="${inPlaylist ? "Saved in playlist" : "Save to playlist"}">
+              ${window.SuntubePlaylists
+                ? (inPlaylist ? window.SuntubePlaylists.SAVE_CHECK_SVG : window.SuntubePlaylists.SAVE_BADGE_SVG)
+                : ""}
             </button>
             <button class="quick-btn" data-action="copy-link" data-id="${esc(v.id)}" title="Copy video link" aria-label="Copy video link">
               <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/></svg>
@@ -1371,7 +2287,7 @@
     // 1. Continue Watching shelf
     let continueShelfHtml = "";
     const progList = Object.values(state.progress || {})
-      .filter((p) => p && p.id && p.seconds > 10)
+      .filter((p) => p && p.id && !p.completed && p.seconds > 10)
       .sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0));
 
     if (progList.length > 0) {
@@ -1460,7 +2376,7 @@
               <span class="shelf-count-badge shelf-badge">${laterIds.length}</span>
             </button>
             <div class="feed-shelf-actions">
-              <a href="#/later" class="shelf-view-all" title="View all Watch Later videos">
+              <a href="/later" class="shelf-view-all" title="View all Watch Later videos">
                 <span>View all (${laterIds.length})</span>
               </a>
             </div>
@@ -1505,7 +2421,7 @@
 
       // Background resolve missing metadata if any
       const missingLater = laterIds.filter(
-        (id) => !loadedVideosMap.get(id) && !engine.byId.get(id) && !(state.laterCache && state.laterCache[id])
+        (id) => !loadedVideosMap.get(id) && !(engine && engine.byId && engine.byId.get(id)) && !(state.laterCache && state.laterCache[id])
       );
       if (missingLater.length > 0) {
         resolveVideos(missingLater.slice(0, 4)).then((resolved) => {
@@ -1569,6 +2485,26 @@
     });
   }
 
+  function buildHomeDueCardsBannerHtml() {
+    if (!window.SuntubeCourseSRS || typeof window.SuntubeCourseSRS.getGlobalDueSummary !== "function") {
+      return "";
+    }
+    const { totalDue, firstDueCourse } = window.SuntubeCourseSRS.getGlobalDueSummary(window.SUNTUBE_COURSES);
+    if (!totalDue || !firstDueCourse) return "";
+    return `
+      <div class="course-recall-banner course-home-recall-banner">
+        <div class="course-recall-banner-text">
+          <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2" y="6" width="16" height="14" rx="2"></rect><path d="M6 2h14a2 2 0 0 1 2 2v12"></path></svg>
+          <span><strong>Daily Recall:</strong> ${totalDue} flashcard${totalDue === 1 ? "" : "s"} due today · ${esc(firstDueCourse.shortTitle || firstDueCourse.title)}</span>
+        </div>
+        <a href="/courses/${encodeURIComponent(firstDueCourse.id)}/flashcards" class="course-btn-primary course-btn-sm">
+          <span>Review Now</span>
+          <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="5" y1="12" x2="19" y2="12"></line><polyline points="12 5 19 12 12 19"></polyline></svg>
+        </a>
+      </div>
+    `;
+  }
+
   // Render Grid View with pagination support
   function renderFeed(videos, title = "Recommended", count = "", hasMore = false, onLoadMore = null) {
     selectedCardIndex = -1;
@@ -1583,7 +2519,7 @@
             <p style="color:var(--yt-text-secondary); max-width:440px; margin:0 auto 20px; line-height:1.6;">
               Save videos to watch later by clicking the <svg style="vertical-align:middle; display:inline;" viewBox="0 0 24 24" width="14" height="14" fill="currentColor"><path d="M19 13h-6v6h-2v-6H5v-2h6V5h2v6h6v2z"/></svg> button on any card or pressing <kbd style="background:var(--yt-surface-hover); border:1px solid var(--yt-border); padding:2px 6px; border-radius:4px; font-size:12px;">S</kbd> while watching.
             </p>
-            <a href="#/" class="btn-pill active" style="text-decoration:none;">Explore Videos</a>
+            <a href="/" class="btn-pill active" style="text-decoration:none;">Explore Videos</a>
           </div>`;
         return;
       }
@@ -1597,7 +2533,7 @@
             <p style="color:var(--yt-text-secondary); max-width:440px; margin:0 auto 20px; line-height:1.6;">
               Videos you like will appear here to help shape your recommendations.
             </p>
-            <a href="#/" class="btn-pill active" style="text-decoration:none;">Explore Videos</a>
+            <a href="/" class="btn-pill active" style="text-decoration:none;">Explore Videos</a>
           </div>`;
         return;
       }
@@ -1611,8 +2547,41 @@
             <p style="color:var(--yt-text-secondary); max-width:440px; margin:0 auto 20px; line-height:1.6;">
               Videos you watch will show up here so you can easily revisit them.
             </p>
-            <a href="#/" class="btn-pill active" style="text-decoration:none;">Explore Videos</a>
+            <a href="/" class="btn-pill active" style="text-decoration:none;">Explore Videos</a>
           </div>`;
+        return;
+      }
+      if (
+        currentCategory &&
+        state.algorithm &&
+        state.algorithm.mutes &&
+        state.algorithm.mutes[currentCategory] &&
+        !new URLSearchParams(window.location.search).get("q")
+      ) {
+        const catObj = (categories || []).find((c) => c.id === currentCategory);
+        const catLabel = catObj ? catObj.label : currentCategory;
+        appEl.innerHTML = `
+          <div class="feed-empty-state" style="text-align:center; padding: 70px 20px;">
+            <div style="display:inline-flex; align-items:center; justify-content:center; width:64px; height:64px; border-radius:50%; background:var(--yt-surface-hover); border:1px solid var(--yt-border); margin-bottom:16px;">
+              <svg viewBox="0 0 24 24" width="30" height="30" fill="var(--sun)"><path d="M16.5 12c0-1.77-1.02-3.29-2.5-4.03v2.21l2.45 2.45c.03-.2.05-.41.05-.63zm2.5 0c0 .94-.2 1.82-.54 2.64l1.51 1.51A8.796 8.796 0 0 0 21 12c0-4.28-2.99-7.86-7-8.77v2.06c2.89.86 5 3.54 5 6.71zM4.27 3L3 4.27 7.73 9H3v6h4l5 5v-6.73l4.25 4.25c-.67.52-1.42.93-2.25 1.18v2.06a8.99 8.99 0 0 0 3.69-1.81L19.73 21 21 19.73l-9-9L4.27 3zM12 4L9.91 6.09 12 8.18V4z"></path></svg>
+            </div>
+            <h2 style="font-size:22px; font-weight:700; margin-bottom:10px;">${esc(catLabel)} is muted</h2>
+            <p style="color:var(--yt-text-secondary); max-width:440px; margin:0 auto 20px; line-height:1.6;">
+              You muted this category in your algorithm settings, so its videos are hidden from your feed.
+            </p>
+            <button type="button" id="btn-unmute-category" class="btn-pill active" style="cursor:pointer;">Unmute ${esc(catLabel)}</button>
+          </div>`;
+        const unmuteBtn = document.getElementById("btn-unmute-category");
+        if (unmuteBtn) {
+          unmuteBtn.addEventListener("click", () => {
+            if (state.algorithm && state.algorithm.mutes) {
+              delete state.algorithm.mutes[currentCategory];
+              saveState();
+            }
+            showToast(`Unmuted ${catLabel}`);
+            handleRoute();
+          });
+        }
         return;
       }
       appEl.innerHTML = `
@@ -1670,14 +2639,14 @@
 
     let shelvesContainerHtml = "";
     if (title === "Curated For You" && feedPage === 1 && !currentCategory) {
-      shelvesContainerHtml = `<div id="feed-shelves-container">${buildFeedShelvesHtml()}</div>`;
+      shelvesContainerHtml = `${buildHomeDueCardsBannerHtml()}<div id="feed-shelves-container">${buildFeedShelvesHtml()}</div>`;
     }
 
     appEl.innerHTML = `
       ${feedHeaderHtml}
       ${shelvesContainerHtml}
       <div class="video-grid" id="main-video-grid">
-        ${videos.map(renderVideoCard).join("")}
+        ${videos.map((v, i) => renderVideoCard(v, i)).join("")}
       </div>
       ${hasMore ? `
         <div class="load-more-wrap">
@@ -1722,7 +2691,8 @@
     if (hasMore && onLoadMore) {
       const btn = document.getElementById("btn-load-more");
       if (btn) {
-        btn.addEventListener("click", () => {
+        const triggerLoadMore = () => {
+          if (btn.disabled) return;
           btn.innerHTML = `
             <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="spin-icon">
               <path d="M21 12a9 9 0 1 1-6.219-8.56"/>
@@ -1730,7 +2700,20 @@
             <span>Accessing Archives...</span>`;
           btn.disabled = true;
           onLoadMore();
-        });
+        };
+        btn.addEventListener("click", triggerLoadMore);
+        if ("IntersectionObserver" in window) {
+          const io = new IntersectionObserver(
+            (entries) => {
+              if (entries.some((entry) => entry.isIntersecting)) {
+                io.disconnect();
+                triggerLoadMore();
+              }
+            },
+            { rootMargin: "420px 0px" }
+          );
+          io.observe(btn);
+        }
       }
     }
 
@@ -1739,8 +2722,55 @@
 
   // Track active state
   let currentWatchVideo = null;
-  let lastBrowseHash = "#/";
+  let lastBrowsePath = "/";
+  let lastPreChannelPath = "/channels";
   let videoPlaybackStartTime = null;
+  let hasRenderedBrowseView = false;
+  let prevRouteWasBrowse = false;
+  let lastEventRouteUrl = null;
+  let activeRouteSeq = 0;
+  let currentHistoryIdx =
+    window.history.state && typeof window.history.state.appIdx === "number"
+      ? window.history.state.appIdx
+      : 0;
+
+  if (!(window.history.state && typeof window.history.state.appIdx === "number")) {
+    window.history.replaceState({ appIdx: 0 }, "", window.location.href);
+  }
+
+  function currentRouteKey() {
+    const shareHash = window.location.hash && window.location.hash.startsWith("#share=") ? window.location.hash : "";
+    return window.location.pathname + window.location.search + shareHash;
+  }
+
+  function normalizePathUrl(path) {
+    let p = String(path || "/").trim();
+    if (p.startsWith("#")) p = p.slice(1);
+    if (!p.startsWith("/")) p = `/${p}`;
+    return p;
+  }
+
+  function pushAppState(url) {
+    currentHistoryIdx += 1;
+    window.history.pushState({ appIdx: currentHistoryIdx }, "", url);
+    lastEventRouteUrl = currentRouteKey();
+  }
+
+  function replaceAppState(url) {
+    window.history.replaceState({ appIdx: currentHistoryIdx }, "", url);
+    lastEventRouteUrl = currentRouteKey();
+  }
+
+  function navigateToPath(path, { replace = false, silent = false } = {}) {
+    const targetUrl = normalizePathUrl(path);
+    const hasNonShareHash = Boolean(window.location.hash && !window.location.hash.startsWith("#share="));
+    if (currentRouteKey() !== targetUrl || hasNonShareHash) {
+      if (replace) replaceAppState(targetUrl);
+      else pushAppState(targetUrl);
+    }
+    if (!silent) handleRoute();
+  }
+  window.SuntubeNavigate = navigateToPath;
 
   function countWords(str) {
     if (!str) return 0;
@@ -1805,13 +2835,18 @@
         bottomLaterBadge.hidden = true;
       }
     }
+    if (window.SuntubePlaylists) {
+      window.SuntubePlaylists.renderSidebarPlaylists();
+    }
   }
 
   // Cinema Mode Helpers
   function applyCinemaMode() {
     const isMobile = window.innerWidth <= 768;
     const isCinema = Boolean(state.cinemaMode) && !isMobile;
+    const isWatching = Boolean(watchView && !watchView.hidden && !watchView.classList.contains("miniplayer-mode"));
     if (watchView) watchView.classList.toggle("cinema-mode", isCinema);
+    document.body.classList.toggle("cinema-mode", isCinema && isWatching);
     if (watchBtnCinema) {
       watchBtnCinema.classList.toggle("active", isCinema);
       watchBtnCinema.style.display = isMobile ? "none" : "";
@@ -1833,17 +2868,24 @@
     saveState();
     tabBtnScratchpad.classList.toggle("active", tabName === "scratchpad");
     tabBtnRelated.classList.toggle("active", tabName === "related");
+    if (tabBtnPlaylist) tabBtnPlaylist.classList.toggle("active", tabName === "playlist");
     if (tabBtnParty) tabBtnParty.classList.toggle("active", tabName === "party");
     if (tabContentScratchpad) tabContentScratchpad.hidden = tabName !== "scratchpad";
     if (tabContentRelated) tabContentRelated.hidden = tabName !== "related";
+    if (tabContentPlaylist) tabContentPlaylist.hidden = tabName !== "playlist";
     if (tabContentParty) tabContentParty.hidden = tabName !== "party";
   }
 
   // ==========================================================================
   // In-App Miniplayer Engine
   // ==========================================================================
-  function minimizeToMiniplayer() {
+  function minimizeToMiniplayer({ skipHistory = false, goBack = false } = {}) {
     if (!currentWatchVideo || !watchView) return;
+
+    if (goBack && !skipHistory && prevRouteWasBrowse && currentHistoryIdx > 0) {
+      window.history.back();
+      return;
+    }
 
     watchView.classList.remove("cinema-mode");
     watchView.classList.add("miniplayer-mode");
@@ -1854,7 +2896,7 @@
     watchView.style.removeProperty("width");
     watchView.hidden = false;
 
-    document.body.classList.remove("watching-mode");
+    document.body.classList.remove("watching-mode", "cinema-mode");
     document.documentElement.classList.remove("preload-watching");
     if (chipsBar) chipsBar.style.display = "";
     if (chipsWrapper) chipsWrapper.style.display = "";
@@ -1865,25 +2907,27 @@
     if (miniTitle) miniTitle.textContent = currentWatchVideo.title || "Curated Video";
     if (miniChannel) miniChannel.textContent = currentWatchVideo.channel || "Curated Channel";
 
-    if (window.location.pathname.startsWith("/v/") || window.location.hash.startsWith("#/v/")) {
+    if (!skipHistory && window.location.pathname.startsWith("/v/")) {
       let fallback;
       if (partyState && partyState.inParty && partyState.roomId) {
-        fallback = currentCategory
-          ? `#/party/${partyState.roomId}?category=${encodeURIComponent(currentCategory)}`
-          : `#/party/${partyState.roomId}`;
+        fallback = buildFeedPath(`/party/${partyState.roomId}`, currentCategory);
       } else {
-        fallback = (lastBrowseHash && !lastBrowseHash.startsWith("#/v/"))
-          ? lastBrowseHash
-          : (currentCategory ? `#/?category=${encodeURIComponent(currentCategory)}` : "#/");
+        fallback = (lastBrowsePath && !lastBrowsePath.startsWith("/v/"))
+          ? lastBrowsePath
+          : buildFeedPath("/", currentCategory);
       }
-      window.history.pushState(null, "", fallback.startsWith("#") ? fallback : `#${fallback}`);
+      if (!hasRenderedBrowseView) {
+        navigateToPath(fallback);
+      } else {
+        pushAppState(normalizePathUrl(fallback));
+      }
     }
 
     if (watchBtnMini) watchBtnMini.classList.add("active");
     showToast("Miniplayer active (i to expand, Esc to close)");
   }
 
-  function expandMiniplayer() {
+  function expandMiniplayer({ fromRoute = false } = {}) {
     if (!currentWatchVideo || !watchView) return;
 
     watchView.classList.remove("miniplayer-mode");
@@ -1908,9 +2952,13 @@
     applyCinemaMode();
     updateUIButtons();
 
-    const cleanUrl = `/v/${encodeURIComponent(currentWatchVideo.id)}`;
-    if (window.location.pathname !== cleanUrl) {
-      window.history.pushState(null, "", cleanUrl);
+    if (!fromRoute) {
+      const partyQuery = (partyState && partyState.inParty && partyState.roomId) ? `?party=${partyState.roomId}` : "";
+      const cleanUrl = `/v/${encodeURIComponent(currentWatchVideo.id)}${partyQuery}`;
+      if (window.location.pathname + window.location.search !== cleanUrl) {
+        prevRouteWasBrowse = true;
+        pushAppState(cleanUrl);
+      }
     }
   }
 
@@ -2173,8 +3221,10 @@
     if (!videoId || !state.settings.sponsorBlock) return;
     try {
       const res = await fetch(`https://sponsor.ajay.app/api/skipSegments?videoID=${encodeURIComponent(videoId)}&categories=["sponsor","selfpromo","interaction","intro","outro"]`);
+      if (!currentWatchVideo || currentWatchVideo.id !== videoId) return;
       if (res.ok && state.settings.sponsorBlock) {
         const segments = await res.json();
+        if (!currentWatchVideo || currentWatchVideo.id !== videoId) return;
         if (Array.isArray(segments)) {
           activeSponsorSegments = segments.filter(s => Array.isArray(s.segment) && s.segment.length === 2);
         }
@@ -2195,6 +3245,29 @@
 
       if (data.event === "infoDelivery" && data.info) {
         ytIframeReady = true;
+        const msgVid = data.info.videoData && data.info.videoData.video_id;
+        if (msgVid && currentWatchVideo && msgVid !== currentWatchVideo.id) return;
+
+        if (typeof data.info.duration === "number" && data.info.duration > 0 && currentWatchVideo && currentWatchVideo.id) {
+          const liveDur = Math.floor(data.info.duration);
+          if (liveDur > 0 && Math.abs((currentWatchVideo.duration || 0) - liveDur) >= 3) {
+            currentWatchVideo.duration = liveDur;
+            const cached = loadedVideosMap.get(currentWatchVideo.id);
+            if (cached) cached.duration = liveDur;
+            if (typeof engine !== "undefined" && engine && engine.byId) {
+              const engItem = engine.byId.get(currentWatchVideo.id);
+              if (engItem) engItem.duration = liveDur;
+            }
+            if (state.laterCache && state.laterCache[currentWatchVideo.id]) {
+              state.laterCache[currentWatchVideo.id].duration = liveDur;
+              saveState();
+            }
+            if (window.SuntubePlaylists && window.SuntubePlaylists.getActiveListId()) {
+              window.SuntubePlaylists.syncWatchUI(currentWatchVideo.id);
+            }
+          }
+        }
+
         if (typeof data.info.currentTime === "number") {
           playerCurrentSeconds = Math.floor(data.info.currentTime);
 
@@ -2219,21 +3292,19 @@
             const now = Date.now();
             if (now - lastProgressSaveTime > 4000) {
               lastProgressSaveTime = now;
-              const dur = currentWatchVideo.duration || (data.info.duration ? Math.floor(data.info.duration) : 0);
+              const dur = (typeof data.info.duration === "number" && data.info.duration > 0 ? Math.floor(data.info.duration) : 0) || currentWatchVideo.duration || 0;
               state.progress = state.progress || {};
-              if (dur > 0 && playerCurrentSeconds / dur >= 0.95) {
-                delete state.progress[currentWatchVideo.id];
-              } else {
-                state.progress[currentWatchVideo.id] = {
-                  id: currentWatchVideo.id,
-                  title: currentWatchVideo.title || "Curated Video",
-                  channel: currentWatchVideo.channel || "Curated Channel",
-                  thumb: currentWatchVideo.thumb || `https://i.ytimg.com/vi/${encodeURIComponent(currentWatchVideo.id)}/hqdefault.jpg`,
-                  duration: dur,
-                  seconds: playerCurrentSeconds,
-                  updatedAt: now,
-                };
-              }
+              const isDone = dur > 0 && playerCurrentSeconds / dur >= 0.95;
+              state.progress[currentWatchVideo.id] = {
+                id: currentWatchVideo.id,
+                title: currentWatchVideo.title || "Curated Video",
+                channel: currentWatchVideo.channel || "Curated Channel",
+                thumb: currentWatchVideo.thumb || `https://i.ytimg.com/vi/${encodeURIComponent(currentWatchVideo.id)}/hqdefault.jpg`,
+                duration: dur,
+                seconds: isDone ? 0 : playerCurrentSeconds,
+                completed: isDone,
+                updatedAt: now,
+              };
               saveState();
             }
           }
@@ -2289,6 +3360,22 @@
 
     // Golden Rule 7: End-Screen Prevention on state 0 (ENDED)
     if (stateCode === 0) {
+      if (videoPlaybackStartTime && Date.now() - videoPlaybackStartTime < 1500) return;
+      if (currentWatchVideo && currentWatchVideo.id) {
+        state.progress = state.progress || {};
+        state.progress[currentWatchVideo.id] = {
+          id: currentWatchVideo.id,
+          title: currentWatchVideo.title || "Curated Video",
+          channel: currentWatchVideo.channel || "Curated Channel",
+          thumb: currentWatchVideo.thumb || `https://i.ytimg.com/vi/${encodeURIComponent(currentWatchVideo.id)}/hqdefault.jpg`,
+          duration: currentWatchVideo.duration || 0,
+          seconds: 0,
+          completed: true,
+          updatedAt: Date.now(),
+        };
+        saveState();
+        if (window.SuntubePlaylists) window.SuntubePlaylists.renderSidebarPlaylists();
+      }
       advanceToNextCuratedVideo();
     }
   }
@@ -2332,6 +3419,12 @@
     }
 
     if (!currentWatchVideo) return;
+    if (window.SuntubePlaylists && window.SuntubePlaylists.getActiveListId()) {
+      if (!window.SuntubePlaylists.playNextInContext()) {
+        showToast("Playlist finished");
+      }
+      return;
+    }
     const relatedCards = document.querySelectorAll("#watch-related-list .related-video-card[data-id]");
     let nextId = null;
     for (const card of relatedCards) {
@@ -2472,165 +3565,118 @@
     return s;
   }
 
-  // True Obsidian Markdown Renderer: transforms raw Markdown into clean, rich HTML
-  function renderMarkdownToHtml(md) {
-    if (!md || !md.trim()) {
-      return '<div class="scratchpad-empty-hint"><p>No study notes yet.</p><p style="margin-top:6px; font-size:12px; opacity:0.8;">Click to start writing Markdown, or use <strong>+ Timestamp</strong> to mark moments.</p></div>';
-    }
+  let activeNoteLine = -1;
 
-    const lines = md.split(/\r?\n/);
+  function getNoteLines() {
+    const raw = typeof currentNotesMarkdown === "string" ? currentNotesMarkdown : "";
+    const arr = raw.split(/\r?\n/);
+    return arr.length ? arr : [""];
+  }
+
+  function getActiveInputClass(line, inCodeBlock) {
+    if (inCodeBlock || line.trim().startsWith("```")) return "obs-input-code";
+    const hMatch = line.match(/^(#{1,4})\s+/);
+    if (hMatch) return `obs-input-h${hMatch[1].length}`;
+    if (/^>\s?/.test(line)) return "obs-input-quote";
+    return "";
+  }
+
+  function autoSizeActiveInput(ta) {
+    if (!ta) return;
+    ta.style.height = "auto";
+    ta.style.height = `${ta.scrollHeight}px`;
+  }
+
+  function renderSingleLineHtml(line, i, inCodeBlock) {
+    if (line.trim().startsWith("```")) {
+      return `<div class="obs-line obs-code-fence" data-line="${i}">${esc(line)}</div>`;
+    }
+    if (inCodeBlock) {
+      return `<div class="obs-line obs-code-line" data-line="${i}"><code>${esc(line) || "&nbsp;"}</code></div>`;
+    }
+    if (/^(---|___|\*\*\*)\s*$/.test(line.trim())) {
+      return `<div class="obs-line obs-hr-wrap" data-line="${i}"><hr class="scratch-hr"></div>`;
+    }
+    const hMatch = line.match(/^(#{1,4})\s+(.+)$/);
+    if (hMatch) {
+      const level = hMatch[1].length;
+      return `<div class="obs-line obs-h${level}" data-line="${i}"><span class="obs-h-text">${parseInlines(hMatch[2])}</span></div>`;
+    }
+    const bqMatch = line.match(/^>\s?(.*)$/);
+    if (bqMatch) {
+      return `<blockquote class="obs-line obs-quote" data-line="${i}"><span class="obs-quote-text">${parseInlines(bqMatch[1])}</span></blockquote>`;
+    }
+    const taskMatch = line.match(/^[-*]\s+\[([ xX])\]\s*(.*)$/);
+    if (taskMatch) {
+      const checked = taskMatch[1].toLowerCase() === "x";
+      const content = parseInlines(taskMatch[2]);
+      return `<div class="obs-line obs-task ${checked ? "obs-done" : ""}" data-line="${i}"><input type="checkbox" class="obs-checkbox-widget" data-line="${i}" ${checked ? "checked" : ""} title="${checked ? "Mark incomplete" : "Mark done"}"><span class="obs-task-text ${checked ? "completed" : ""}">${content || "&nbsp;"}</span></div>`;
+    }
+    const ulMatch = line.match(/^[-*]\s+(.+)$/);
+    if (ulMatch) {
+      return `<div class="obs-line obs-li obs-ul-item" data-line="${i}"><span class="obs-bullet-widget">•</span><span class="obs-bullet-text">${parseInlines(ulMatch[1])}</span></div>`;
+    }
+    const olMatch = line.match(/^(\d+)\.\s+(.+)$/);
+    if (olMatch) {
+      return `<div class="obs-line obs-li obs-ol-item" data-line="${i}"><span class="obs-num-widget">${olMatch[1]}.</span><span>${parseInlines(olMatch[2])}</span></div>`;
+    }
+    if (!line.trim()) {
+      return `<div class="obs-line obs-empty" data-line="${i}"><br></div>`;
+    }
+    return `<div class="obs-line obs-p" data-line="${i}">${parseInlines(line)}</div>`;
+  }
+
+  // True Obsidian Real-Time Live Preview: every inactive line renders live Markdown; active line edits inline
+  function renderLiveScratchpad({ focusActive = false, caretPos = null } = {}) {
+    if (!scratchpadLiveCanvas) return;
+    const lines = getNoteLines();
+    if (activeNoteLine >= lines.length) activeNoteLine = lines.length - 1;
+
     const out = [];
-    let inUl = false;
-    let inOl = false;
     let inCode = false;
-    let codeLines = [];
-    let codeLang = "";
-
-    function closeLists() {
-      if (inUl) { out.push("</ul>"); inUl = false; }
-      if (inOl) { out.push("</ol>"); inOl = false; }
-    }
 
     for (let i = 0; i < lines.length; i++) {
       const line = lines[i];
+      const isFence = line.trim().startsWith("```");
 
-      if (line.trim().startsWith("```")) {
-        closeLists();
-        if (!inCode) {
-          inCode = true;
-          codeLang = line.trim().slice(3).trim();
-          codeLines = [];
-        } else {
-          inCode = false;
-          out.push(`<pre class="scratch-code-block" data-lang="${esc(codeLang)}"><code>${esc(codeLines.join("\n"))}</code></pre>`);
-        }
-        continue;
-      }
-
-      if (inCode) {
-        codeLines.push(line);
-        continue;
-      }
-
-      if (/^(---|___|\*\*\*)\s*$/.test(line.trim())) {
-        closeLists();
-        out.push('<hr class="scratch-hr">');
-        continue;
-      }
-
-      const hMatch = line.match(/^(#{1,4})\s+(.+)$/);
-      if (hMatch) {
-        closeLists();
-        const level = hMatch[1].length;
-        out.push(`<div class="obs-line obs-h${level}" data-line="${i}"><span class="obs-h-text">${parseInlines(hMatch[2])}</span></div>`);
-        continue;
-      }
-
-      const bqMatch = line.match(/^>\s?(.*)$/);
-      if (bqMatch) {
-        closeLists();
-        out.push(`<blockquote class="obs-line obs-quote" data-line="${i}"><span class="obs-quote-text">${parseInlines(bqMatch[1])}</span></blockquote>`);
-        continue;
-      }
-
-      // Checklist item: - [ ] or - [x]
-      const taskMatch = line.match(/^[-*]\s+\[([ xX])\]\s*(.*)$/);
-      if (taskMatch) {
-        closeLists();
-        const checked = taskMatch[1].toLowerCase() === "x";
-        const content = parseInlines(taskMatch[2]);
+      if (i === activeNoteLine) {
+        const cls = getActiveInputClass(line, inCode);
+        const placeholder = i === 0 && lines.length === 1 && !line ? "Write notes, # heading, - [ ] task, **bold**, or + Timestamp..." : "";
         out.push(
-          `<div class="obs-line obs-task ${checked ? "obs-done" : ""}" data-line="${i}"><input type="checkbox" class="obs-checkbox-widget" data-line="${i}" ${checked ? "checked" : ""} title="${checked ? "Mark incomplete" : "Mark done"}"><span class="obs-task-text ${checked ? "completed" : ""}">${content}</span></div>`
+          `<textarea class="obs-active-input ${cls}" data-line="${i}" rows="1" placeholder="${esc(placeholder)}">${esc(line)}</textarea>`
         );
-        continue;
+      } else {
+        out.push(renderSingleLineHtml(line, i, inCode));
       }
 
-      const ulMatch = line.match(/^[-*]\s+(.+)$/);
-      if (ulMatch) {
-        if (inOl) { out.push("</ol>"); inOl = false; }
-        if (!inUl) { out.push('<ul class="obs-ul">'); inUl = true; }
-        out.push(`<li class="obs-li" data-line="${i}"><span class="obs-bullet-widget">•</span> <span class="obs-bullet-text">${parseInlines(ulMatch[1])}</span></li>`);
-        continue;
-      }
-
-      const olMatch = line.match(/^(\d+)\.\s+(.+)$/);
-      if (olMatch) {
-        if (inUl) { out.push("</ul>"); inUl = false; }
-        if (!inOl) { out.push('<ol class="obs-ol">'); inOl = true; }
-        out.push(`<li class="obs-li" data-line="${i}"><span class="obs-num-widget">${olMatch[1]}.</span> ${parseInlines(olMatch[2])}</li>`);
-        continue;
-      }
-
-      if (!line.trim()) {
-        closeLists();
-        out.push('<div class="obs-line obs-empty"><br></div>');
-        continue;
-      }
-
-      closeLists();
-      out.push(`<div class="obs-line obs-p" data-line="${i}">${parseInlines(line)}</div>`);
+      if (isFence) inCode = !inCode;
     }
 
-    closeLists();
-    if (inCode) {
-      out.push(`<pre class="scratch-code-block" data-lang="${esc(codeLang)}"><code>${esc(codeLines.join("\n"))}</code></pre>`);
-    }
-
-    return out.join("\n");
-  }
-
-  function setObsidianMode(mode) {
-    obsidianMode = mode;
-    state.obsidianMode = mode;
-    saveState();
-
-    if (spTabLive && spTabSource) {
-      spTabLive.classList.toggle("active", mode === "live");
-      spTabSource.classList.toggle("active", mode === "source");
-    }
-
-    if (mode === "source") {
-      // Preserve scroll position when switching to source
-      if (scratchpadLiveCanvas && scratchpadSourceArea && scratchpadLiveCanvas.style.display !== "none") {
-        const ratio = scratchpadLiveCanvas.scrollTop / Math.max(1, scratchpadLiveCanvas.scrollHeight - scratchpadLiveCanvas.clientHeight);
-        scratchpadSourceArea.scrollTop = ratio * Math.max(1, scratchpadSourceArea.scrollHeight - scratchpadSourceArea.clientHeight);
-      }
-      if (scratchpadLiveCanvas) scratchpadLiveCanvas.style.display = "none";
-      if (scratchpadSourceArea) {
-        scratchpadSourceArea.style.display = "block";
-        scratchpadSourceArea.value = currentNotesMarkdown;
-        scratchpadSourceArea.focus();
-      }
-    } else {
-      // Preserve latest markdown from source textarea
-      if (scratchpadSourceArea && scratchpadSourceArea.style.display !== "none") {
-        currentNotesMarkdown = scratchpadSourceArea.value;
-      }
-      // Preserve scroll position when switching to live preview
-      if (scratchpadLiveCanvas && scratchpadSourceArea) {
-        const ratio = scratchpadSourceArea.scrollTop / Math.max(1, scratchpadSourceArea.scrollHeight - scratchpadSourceArea.clientHeight);
-        scratchpadLiveCanvas.scrollTop = ratio * Math.max(1, scratchpadLiveCanvas.scrollHeight - scratchpadLiveCanvas.clientHeight);
-      }
-      if (scratchpadSourceArea) scratchpadSourceArea.style.display = "none";
-      if (scratchpadLiveCanvas) {
-        scratchpadLiveCanvas.style.display = "block";
-        scratchpadLiveCanvas.innerHTML = renderMarkdownToHtml(currentNotesMarkdown);
-      }
-    }
+    scratchpadLiveCanvas.innerHTML = out.join("");
     updateWordCount(currentNotesMarkdown);
-  }
 
-  function toggleObsidianMode() {
-    setObsidianMode(obsidianMode === "live" ? "source" : "live");
+    const activeTa = scratchpadLiveCanvas.querySelector(".obs-active-input");
+    if (activeTa) {
+      autoSizeActiveInput(activeTa);
+      if (focusActive) {
+        activeTa.focus();
+        const len = activeTa.value.length;
+        const pos = caretPos === "end" || caretPos === null ? len : Math.max(0, Math.min(len, caretPos));
+        activeTa.setSelectionRange(pos, pos);
+      }
+    }
   }
 
   function applyObsidianFormatting(action) {
-    if (obsidianMode === "live") {
-      setObsidianMode("source");
+    if (!scratchpadLiveCanvas) return;
+    const lines = getNoteLines();
+    if (activeNoteLine < 0 || activeNoteLine >= lines.length) {
+      activeNoteLine = lines.length - 1;
+      renderLiveScratchpad({ focusActive: true, caretPos: "end" });
     }
+    const ta = scratchpadLiveCanvas.querySelector(".obs-active-input");
+    if (!ta) return;
 
-    if (!scratchpadSourceArea) return;
-    const ta = scratchpadSourceArea;
     const start = ta.selectionStart;
     const end = ta.selectionEnd;
     const val = ta.value;
@@ -2650,43 +3696,43 @@
         offset = 1;
         len = selected ? selected.length : 6;
         break;
-      case "h1": {
-        const prefix = start === 0 || val[start - 1] === "\n" ? "" : "\n";
-        replacement = `${prefix}# ${selected || "Heading"}\n`;
-        offset = prefix.length + 2;
-        len = (selected || "Heading").length;
-        break;
-      }
-      case "h2": {
-        const prefix = start === 0 || val[start - 1] === "\n" ? "" : "\n";
-        replacement = `${prefix}## ${selected || "Section"}\n`;
-        offset = prefix.length + 3;
-        len = (selected || "Section").length;
-        break;
-      }
-      case "task": {
-        const prefix = start === 0 || val[start - 1] === "\n" ? "" : "\n";
-        replacement = `${prefix}- [ ] ${selected || "Task"}\n`;
-        offset = prefix.length + 6;
-        len = (selected || "Task").length;
-        break;
-      }
-      case "bullet": {
-        const prefix = start === 0 || val[start - 1] === "\n" ? "" : "\n";
-        replacement = `${prefix}- ${selected || "Item"}\n`;
-        offset = prefix.length + 2;
-        len = (selected || "Item").length;
-        break;
-      }
-      case "quote": {
-        const prefix = start === 0 || val[start - 1] === "\n" ? "" : "\n";
-        replacement = `${prefix}> ${selected || "Quote"}\n`;
-        offset = prefix.length + 2;
-        len = (selected || "Quote").length;
-        break;
-      }
+      case "h1":
+        ta.value = val.startsWith("# ") ? val.slice(2) : `# ${val.replace(/^#{1,4}\s+/, "")}`;
+        lines[activeNoteLine] = ta.value;
+        currentNotesMarkdown = lines.join("\n");
+        saveCurrentNotes();
+        renderLiveScratchpad({ focusActive: true, caretPos: "end" });
+        return;
+      case "h2":
+        ta.value = val.startsWith("## ") ? val.slice(3) : `## ${val.replace(/^#{1,4}\s+/, "")}`;
+        lines[activeNoteLine] = ta.value;
+        currentNotesMarkdown = lines.join("\n");
+        saveCurrentNotes();
+        renderLiveScratchpad({ focusActive: true, caretPos: "end" });
+        return;
+      case "task":
+        ta.value = /^[-*]\s+\[[ xX]\]\s*/.test(val) ? val.replace(/^[-*]\s+\[[ xX]\]\s*/, "") : `- [ ] ${val.replace(/^[-*]\s+/, "")}`;
+        lines[activeNoteLine] = ta.value;
+        currentNotesMarkdown = lines.join("\n");
+        saveCurrentNotes();
+        renderLiveScratchpad({ focusActive: true, caretPos: "end" });
+        return;
+      case "bullet":
+        ta.value = /^[-*]\s+/.test(val) ? val.replace(/^[-*]\s+/, "") : `- ${val}`;
+        lines[activeNoteLine] = ta.value;
+        currentNotesMarkdown = lines.join("\n");
+        saveCurrentNotes();
+        renderLiveScratchpad({ focusActive: true, caretPos: "end" });
+        return;
+      case "quote":
+        ta.value = /^>\s?/.test(val) ? val.replace(/^>\s?/, "") : `> ${val}`;
+        lines[activeNoteLine] = ta.value;
+        currentNotesMarkdown = lines.join("\n");
+        saveCurrentNotes();
+        renderLiveScratchpad({ focusActive: true, caretPos: "end" });
+        return;
       case "code":
-        replacement = selected ? "\n```\n" + selected + "\n```\n" : "`code`";
+        replacement = selected ? `\`${selected}\`` : "`code`";
         offset = 1;
         len = selected ? selected.length : 4;
         break;
@@ -2696,7 +3742,9 @@
       ta.focus();
       ta.setRangeText(replacement, start, end, "select");
       ta.setSelectionRange(start + offset, start + offset + len);
-      currentNotesMarkdown = ta.value;
+      lines[activeNoteLine] = ta.value;
+      currentNotesMarkdown = lines.join("\n");
+      autoSizeActiveInput(ta);
       saveCurrentNotes();
     }
   }
@@ -2708,22 +3756,33 @@
     }
     const timeStr = formatTimestamp(timeSec);
     const insertText = `[${timeStr}] `;
+    const lines = getNoteLines();
 
-    if (obsidianMode === "source" && scratchpadSourceArea) {
-      const pos = scratchpadSourceArea.selectionStart;
-      scratchpadSourceArea.focus();
-      scratchpadSourceArea.setRangeText(insertText, pos, scratchpadSourceArea.selectionEnd, "end");
-      currentNotesMarkdown = scratchpadSourceArea.value;
-      saveCurrentNotes();
-      showToast(`Inserted timestamp ${timeStr}`);
-      return;
+    if (activeNoteLine >= 0 && scratchpadLiveCanvas) {
+      const ta = scratchpadLiveCanvas.querySelector(".obs-active-input");
+      if (ta) {
+        const pos = ta.selectionStart ?? ta.value.length;
+        ta.focus();
+        ta.setRangeText(insertText, pos, ta.selectionEnd ?? pos, "end");
+        lines[activeNoteLine] = ta.value;
+        currentNotesMarkdown = lines.join("\n");
+        autoSizeActiveInput(ta);
+        saveCurrentNotes();
+        showToast(`Inserted timestamp ${timeStr}`);
+        return;
+      }
     }
 
-    const prefix = currentNotesMarkdown && !currentNotesMarkdown.endsWith("\n") ? "\n" : "";
-    currentNotesMarkdown = (currentNotesMarkdown || "") + prefix + insertText;
-    if (scratchpadSourceArea) scratchpadSourceArea.value = currentNotesMarkdown;
-    if (scratchpadLiveCanvas) scratchpadLiveCanvas.innerHTML = renderMarkdownToHtml(currentNotesMarkdown);
+    if (lines.length === 1 && !lines[0].trim()) {
+      lines[0] = insertText;
+      activeNoteLine = 0;
+    } else {
+      lines.push(insertText);
+      activeNoteLine = lines.length - 1;
+    }
+    currentNotesMarkdown = lines.join("\n");
     saveCurrentNotes();
+    renderLiveScratchpad({ focusActive: true, caretPos: "end" });
     showToast(`Inserted timestamp ${timeStr}`);
   }
 
@@ -2731,6 +3790,7 @@
     playerCurrentSeconds = 0;
     const existing = state.notes && state.notes[v.id];
     currentNotesMarkdown = typeof existing === "string" ? existing : existing?.text || "";
+    activeNoteLine = currentNotesMarkdown.trim() ? -1 : 0;
 
     updateWordCount(currentNotesMarkdown);
     if (scratchpadSaveStatus) {
@@ -2739,8 +3799,7 @@
     }
     if (notesIndicator) notesIndicator.hidden = !currentNotesMarkdown.trim();
 
-    const mode = state.obsidianMode || "live";
-    setObsidianMode(mode);
+    renderLiveScratchpad();
   }
 
   function saveCurrentNotes() {
@@ -2778,13 +3837,13 @@
       saveState();
       updateStudiedBadge();
       currentNotesMarkdown = "";
-      if (scratchpadSourceArea) scratchpadSourceArea.value = "";
-      if (scratchpadLiveCanvas) scratchpadLiveCanvas.innerHTML = renderMarkdownToHtml("");
+      activeNoteLine = 0;
+      renderLiveScratchpad();
       if (scratchpadSaveStatus) scratchpadSaveStatus.textContent = "";
       if (notesIndicator) notesIndicator.hidden = true;
       updateWordCount("");
       showToast("Notes cleared");
-      if (window.location.hash.startsWith("#/studied")) {
+      if (window.location.pathname.startsWith("/studied")) {
         renderStudiedFeed();
       }
     }
@@ -2792,9 +3851,6 @@
 
   function exportNotes() {
     if (!currentWatchVideo) return;
-    if (scratchpadSourceArea && scratchpadSourceArea.style.display !== "none") {
-      currentNotesMarkdown = scratchpadSourceArea.value;
-    }
     const content = currentNotesMarkdown.trim();
     if (!content) {
       showToast("No notes to export yet.");
@@ -2849,7 +3905,7 @@ ${content}
       toastMsg = `Video link copied at ${formatTimestamp(playerCurrentSeconds)}!`;
     }
 
-    const isFmhyHost = (window.location.hostname || "").includes("fmhy") || window.location.search.includes("brand=fmhy") || window.location.hash.includes("brand=fmhy");
+    const isFmhyHost = document.documentElement.classList.contains("brand-fmhy");
     const brandName = isFmhyHost ? "fmhytube" : "suntube";
     const shareData = {
       title: v.title ? `${v.title} — ${brandName}` : brandName,
@@ -2902,20 +3958,13 @@ ${content}
 
     tabBtnScratchpad.addEventListener("click", () => switchStudioTab("scratchpad"));
     tabBtnRelated.addEventListener("click", () => switchStudioTab("related"));
+    if (tabBtnPlaylist) tabBtnPlaylist.addEventListener("click", () => switchStudioTab("playlist"));
 
-    // Mode Switcher Tabs
-    if (spTabLive) {
-      spTabLive.addEventListener("click", () => setObsidianMode("live"));
-    }
-    if (spTabSource) {
-      spTabSource.addEventListener("click", () => setObsidianMode("source"));
-    }
-    if (btnSpToggleMode) {
-      btnSpToggleMode.addEventListener("click", () => toggleObsidianMode());
-    }
-
-    // Formatting Toolbar
+    // Formatting Toolbar (prevent mousedown from stealing focus/selection from active line)
     if (scratchpadToolbar) {
+      scratchpadToolbar.addEventListener("mousedown", (e) => {
+        if (e.target.closest(".tb-btn")) e.preventDefault();
+      });
       scratchpadToolbar.addEventListener("click", (e) => {
         const btn = e.target.closest(".tb-btn[data-action]");
         if (btn) {
@@ -2925,154 +3974,225 @@ ${content}
       });
     }
 
-    // Live Canvas Interaction (Checkboxes, Timestamps, Double-click to write)
+    // Unified Live Preview Canvas
     if (scratchpadLiveCanvas) {
+      let switchingNoteLine = false;
+
+      scratchpadLiveCanvas.addEventListener("mousedown", (e) => {
+        if (e.button !== 0) return;
+        if (
+          e.target.closest(".obs-active-input") ||
+          e.target.closest(".obs-ts-badge") ||
+          e.target.closest(".obs-checkbox-widget") ||
+          e.target.closest("a.obs-link")
+        ) {
+          return;
+        }
+        e.preventDefault();
+        switchingNoteLine = true;
+
+        const lineEl = e.target.closest("[data-line]");
+        if (lineEl) {
+          const idx = Number(lineEl.getAttribute("data-line"));
+          if (!isNaN(idx)) {
+            activeNoteLine = idx;
+            renderLiveScratchpad({ focusActive: true, caretPos: "end" });
+            switchingNoteLine = false;
+            return;
+          }
+        }
+
+        const lines = getNoteLines();
+        if (lines[lines.length - 1].trim() !== "") {
+          lines.push("");
+          currentNotesMarkdown = lines.join("\n");
+        }
+        activeNoteLine = lines.length - 1;
+        renderLiveScratchpad({ focusActive: true, caretPos: "end" });
+        switchingNoteLine = false;
+      });
+
       scratchpadLiveCanvas.addEventListener("click", (e) => {
-        // Timestamp badge click -> seek player
         const tsBtn = e.target.closest(".obs-ts-badge");
         if (tsBtn) {
           e.preventDefault();
           e.stopPropagation();
           const sec = Number(tsBtn.getAttribute("data-seek"));
-          if (!isNaN(sec)) {
-            seekPlayerTo(sec);
-          }
+          if (!isNaN(sec)) seekPlayerTo(sec);
           return;
         }
 
-        // Interactive Checklist click -> toggle checkbox directly on markdown lines losslessly
         const checkWidget = e.target.closest(".obs-checkbox-widget");
         if (checkWidget) {
           e.stopPropagation();
           const lineIdx = Number(checkWidget.getAttribute("data-line"));
-          if (!isNaN(lineIdx)) {
-            const lines = currentNotesMarkdown.split(/\r?\n/);
-            if (lineIdx >= 0 && lineIdx < lines.length) {
-              if (checkWidget.checked) {
-                lines[lineIdx] = lines[lineIdx].replace(/^([-*]\s+\[)\s*\]/, "$1x]");
-              } else {
-                lines[lineIdx] = lines[lineIdx].replace(/^([-*]\s+\[)[xX]\]/, "$1 ]");
-              }
-              currentNotesMarkdown = lines.join("\n");
-              if (scratchpadSourceArea) scratchpadSourceArea.value = currentNotesMarkdown;
-              saveCurrentNotes();
-              scratchpadLiveCanvas.innerHTML = renderMarkdownToHtml(currentNotesMarkdown);
+          const lines = getNoteLines();
+          if (!isNaN(lineIdx) && lineIdx >= 0 && lineIdx < lines.length) {
+            if (checkWidget.checked) {
+              lines[lineIdx] = lines[lineIdx].replace(/^([-*]\s+\[)\s*\]/, "$1x]");
+            } else {
+              lines[lineIdx] = lines[lineIdx].replace(/^([-*]\s+\[)[xX]\]/, "$1 ]");
             }
+            currentNotesMarkdown = lines.join("\n");
+            saveCurrentNotes();
+            renderLiveScratchpad();
           }
           return;
         }
-
-        // Click empty hint to start writing
-        if (e.target.closest(".scratchpad-empty-hint")) {
-          setObsidianMode("source");
-          return;
-        }
       });
 
-      // Double-click anywhere in live preview to switch into write mode
-      scratchpadLiveCanvas.addEventListener("dblclick", () => {
-        setObsidianMode("source");
-      });
+      scratchpadLiveCanvas.addEventListener("input", (e) => {
+        const ta = e.target.closest(".obs-active-input");
+        if (!ta) return;
+        const lines = getNoteLines();
+        const idx = Number(ta.getAttribute("data-line"));
+        if (isNaN(idx) || idx < 0 || idx >= lines.length) return;
 
-      // Hotkeys inside Live Canvas
-      scratchpadLiveCanvas.addEventListener("keydown", (e) => {
-        // Hotkey: Ctrl+E to toggle Live / Source
-        if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "e") {
-          e.preventDefault();
-          toggleObsidianMode();
-          return;
-        }
-      });
-    }
+        lines[idx] = ta.value;
+        currentNotesMarkdown = lines.join("\n");
 
-    // Source Area Event Listeners
-    if (scratchpadSourceArea) {
-      scratchpadSourceArea.addEventListener("input", () => {
+        // Update live heading/quote styling while typing
+        const cls = getActiveInputClass(ta.value, false);
+        ta.className = `obs-active-input ${cls}`.trim();
+        autoSizeActiveInput(ta);
+        updateWordCount(currentNotesMarkdown);
+
         if (scratchpadSaveStatus) {
           scratchpadSaveStatus.textContent = "Saving...";
           scratchpadSaveStatus.classList.add("saving");
         }
-        currentNotesMarkdown = scratchpadSourceArea.value;
-        updateWordCount(currentNotesMarkdown);
         clearTimeout(saveDebounceTimer);
         saveDebounceTimer = setTimeout(() => {
           saveCurrentNotes();
-        }, 500);
+        }, 450);
       });
 
-      scratchpadSourceArea.addEventListener("keydown", (e) => {
-        // Hotkey: Ctrl+E to toggle Live Preview
-        if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "e") {
-          e.preventDefault();
-          toggleObsidianMode();
-          return;
-        }
+      scratchpadLiveCanvas.addEventListener("paste", (e) => {
+        const ta = e.target.closest(".obs-active-input");
+        if (!ta) return;
+        const text = (e.clipboardData || window.clipboardData)?.getData("text");
+        if (!text || !text.includes("\n")) return;
 
-        // Hotkey: Ctrl+B Bold
+        e.preventDefault();
+        const lines = getNoteLines();
+        const idx = Number(ta.getAttribute("data-line"));
+        const before = ta.value.slice(0, ta.selectionStart);
+        const after = ta.value.slice(ta.selectionEnd);
+        const pastedLines = text.split(/\r?\n/);
+        pastedLines[0] = before + pastedLines[0];
+        const lastIdx = pastedLines.length - 1;
+        const endCaret = pastedLines[lastIdx].length;
+        pastedLines[lastIdx] = pastedLines[lastIdx] + after;
+
+        lines.splice(idx, 1, ...pastedLines);
+        currentNotesMarkdown = lines.join("\n");
+        activeNoteLine = idx + lastIdx;
+        saveCurrentNotes();
+        renderLiveScratchpad({ focusActive: true, caretPos: endCaret });
+      });
+
+      scratchpadLiveCanvas.addEventListener("keydown", (e) => {
+        const ta = e.target.closest(".obs-active-input");
+        if (!ta) return;
+        const lines = getNoteLines();
+        const idx = Number(ta.getAttribute("data-line"));
+        if (isNaN(idx)) return;
+
         if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "b") {
           e.preventDefault();
           applyObsidianFormatting("bold");
           return;
         }
-
-        // Hotkey: Ctrl+I Italic
         if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "i") {
           e.preventDefault();
           applyObsidianFormatting("italic");
           return;
         }
-
-        // Tab: 2-space indentation
         if (e.key === "Tab") {
           e.preventDefault();
-          const start = scratchpadSourceArea.selectionStart;
-          const end = scratchpadSourceArea.selectionEnd;
-          scratchpadSourceArea.setRangeText("  ", start, end, "end");
-          currentNotesMarkdown = scratchpadSourceArea.value;
+          const start = ta.selectionStart;
+          const end = ta.selectionEnd;
+          ta.setRangeText("  ", start, end, "end");
+          lines[idx] = ta.value;
+          currentNotesMarkdown = lines.join("\n");
           saveCurrentNotes();
           return;
         }
-
-        // Enter: continue checklist or list item
-        if (e.key === "Enter") {
-          const ta = scratchpadSourceArea;
+        if (e.key === "Enter" && !e.shiftKey) {
+          e.preventDefault();
           const pos = ta.selectionStart;
           const val = ta.value;
-          const prevLineStart = val.lastIndexOf("\n", pos - 1) + 1;
-          const currentLine = val.slice(prevLineStart, pos);
+          const left = val.slice(0, pos);
+          const right = val.slice(pos);
 
-          // Checklist continuation: - [ ]
-          if (/^[-*]\s+\[ \]\s*/.test(currentLine)) {
-            if (currentLine.trim() === "- [ ]" || currentLine.trim() === "* [ ]") {
-              e.preventDefault();
-              ta.setRangeText("", prevLineStart, pos, "end");
-              currentNotesMarkdown = ta.value;
-              saveCurrentNotes();
-              return;
-            }
-            e.preventDefault();
-            ta.setRangeText("\n- [ ] ", pos, pos, "end");
-            currentNotesMarkdown = ta.value;
+          // Auto-continue or exit checklist / bullet list
+          if (/^[-*]\s+\[[ xX]\]\s*/.test(left) && left.replace(/^[-*]\s+\[[ xX]\]\s*/, "") === "" && right === "") {
+            lines[idx] = "";
+            currentNotesMarkdown = lines.join("\n");
             saveCurrentNotes();
+            renderLiveScratchpad({ focusActive: true, caretPos: 0 });
+            return;
+          }
+          if (/^[-*]\s+/.test(left) && !/^[-*]\s+\[[ xX]\]/.test(left) && left.replace(/^[-*]\s+/, "") === "" && right === "") {
+            lines[idx] = "";
+            currentNotesMarkdown = lines.join("\n");
+            saveCurrentNotes();
+            renderLiveScratchpad({ focusActive: true, caretPos: 0 });
             return;
           }
 
-          // Bullet continuation: - or *
-          if (/^[-*]\s+/.test(currentLine)) {
-            if (currentLine.trim() === "-" || currentLine.trim() === "*") {
-              e.preventDefault();
-              ta.setRangeText("", prevLineStart, pos, "end");
-              currentNotesMarkdown = ta.value;
-              saveCurrentNotes();
-              return;
-            }
-            e.preventDefault();
-            ta.setRangeText("\n- ", pos, pos, "end");
-            currentNotesMarkdown = ta.value;
-            saveCurrentNotes();
-            return;
-          }
+          let nextPrefix = "";
+          if (/^[-*]\s+\[[ xX]\]\s+/.test(left)) nextPrefix = "- [ ] ";
+          else if (/^[-*]\s+/.test(left)) nextPrefix = "- ";
+
+          lines[idx] = left;
+          lines.splice(idx + 1, 0, nextPrefix + right);
+          currentNotesMarkdown = lines.join("\n");
+          activeNoteLine = idx + 1;
+          saveCurrentNotes();
+          renderLiveScratchpad({ focusActive: true, caretPos: nextPrefix.length });
+          return;
         }
+        if (e.key === "Backspace" && ta.selectionStart === 0 && ta.selectionEnd === 0 && idx > 0) {
+          e.preventDefault();
+          const joinPos = lines[idx - 1].length;
+          lines[idx - 1] = lines[idx - 1] + lines[idx];
+          lines.splice(idx, 1);
+          currentNotesMarkdown = lines.join("\n");
+          activeNoteLine = idx - 1;
+          saveCurrentNotes();
+          renderLiveScratchpad({ focusActive: true, caretPos: joinPos });
+          return;
+        }
+        if (e.key === "ArrowUp" && ta.selectionStart === 0 && idx > 0) {
+          e.preventDefault();
+          activeNoteLine = idx - 1;
+          renderLiveScratchpad({ focusActive: true, caretPos: "end" });
+          return;
+        }
+        if (e.key === "ArrowDown" && ta.selectionEnd === ta.value.length && idx < lines.length - 1) {
+          e.preventDefault();
+          activeNoteLine = idx + 1;
+          renderLiveScratchpad({ focusActive: true, caretPos: 0 });
+          return;
+        }
+      });
+
+      scratchpadLiveCanvas.addEventListener("focusout", (e) => {
+        if (switchingNoteLine) return;
+        const ta = e.target.closest(".obs-active-input");
+        if (!ta) return;
+        setTimeout(() => {
+          if (switchingNoteLine || !scratchpadLiveCanvas) return;
+          const activeEl = document.activeElement;
+          if (activeEl && (scratchpadLiveCanvas.contains(activeEl) || (scratchpadToolbar && scratchpadToolbar.contains(activeEl)))) {
+            return;
+          }
+          if (currentNotesMarkdown.trim().length > 0 && activeNoteLine !== -1) {
+            activeNoteLine = -1;
+            renderLiveScratchpad();
+          }
+        }, 0);
       });
     }
 
@@ -3209,7 +4329,7 @@ ${content}
   }
 
   function openPartyModal() {
-    const isFmhyHost = (window.location.hostname || "").includes("fmhy") || window.location.search.includes("brand=fmhy") || window.location.hash.includes("brand=fmhy");
+    const isFmhyHost = document.documentElement.classList.contains("brand-fmhy");
     const heroTitle = document.getElementById("party-modal-hero-title");
     const createText = document.getElementById("party-modal-create-text");
     if (heroTitle) {
@@ -3221,16 +4341,6 @@ ${content}
     if (partySetupUsername) partySetupUsername.value = partyState.username || "";
     if (partySetupCode) partySetupCode.value = "";
     if (partyModal) partyModal.hidden = false;
-
-    // Pre-warm Pusher WebSocket connection in background while user types
-    if (typeof Pusher !== "undefined" && !partyState.pusherClient) {
-      try {
-        partyState.pusherClient = new Pusher("26943621bd43b1a007c2", {
-          cluster: "eu",
-          forceTLS: true,
-        });
-      } catch (_) {}
-    }
   }
 
   function closePartyModal() {
@@ -3533,12 +4643,10 @@ ${content}
           if (appEl) appEl.hidden = false;
           if (chipsBar) chipsBar.style.display = "";
           if (chipsWrapper) chipsWrapper.style.display = "";
-          document.body.classList.remove("watching-mode");
-          const targetHash = currentCategory
-            ? `#/party/${partyState.roomId}?category=${encodeURIComponent(currentCategory)}`
-            : `#/party/${partyState.roomId}`;
-          if (window.location.hash !== targetHash) {
-            window.history.replaceState(null, "", targetHash);
+          document.body.classList.remove("watching-mode", "cinema-mode");
+          const targetPath = buildFeedPath(`/party/${partyState.roomId}`, currentCategory);
+          if (currentRouteKey() !== targetPath) {
+            replaceAppState(targetPath);
           }
           showToast(`Watch Party room ${partyState.roomId.toUpperCase()} active! Home feed synchronized.`);
           handleRoute();
@@ -3547,11 +4655,9 @@ ${content}
         if (msg.senderId !== partyState.userId) {
           currentCategory = msg.category || "";
           renderChips();
-          const targetHash = currentCategory
-            ? `#/party/${partyState.roomId}?category=${encodeURIComponent(currentCategory)}`
-            : `#/party/${partyState.roomId}`;
-          if (window.location.hash !== targetHash) {
-            window.location.hash = targetHash;
+          const targetPath = buildFeedPath(`/party/${partyState.roomId}`, currentCategory);
+          if (currentRouteKey() !== targetPath) {
+            navigateToPath(targetPath);
           } else {
             handleRoute();
           }
@@ -3644,8 +4750,11 @@ ${content}
     closePartyModal();
     await handlePartyMessage(syncMsg);
 
-    // 2. Real-time Pusher WebSockets (instant delivery on production & local)
+    // 2. Real-time Pusher WebSockets (instant delivery on production & local; lazy-loaded on demand)
     let pusherActive = false;
+    if (partyState.roomId) {
+      await ensurePusherLoaded().catch(() => {});
+    }
     if (typeof Pusher !== "undefined" && partyState.roomId) {
       try {
         if (partyState.pusherChannel) {
@@ -3742,8 +4851,8 @@ ${content}
     partyState.participants = [];
     partyState.votes = {};
     partyState.recommendations = [];
-    if (window.location.hash.startsWith("#/party")) {
-      window.location.hash = "#/";
+    if (window.location.pathname.startsWith("/party")) {
+      navigateToPath("/");
     }
     updatePartyUI();
     updatePartyVotesUI();
@@ -3848,7 +4957,7 @@ ${content}
     if (phbBtnInvite) {
       phbBtnInvite.addEventListener("click", () => {
         if (!partyState.roomId) return;
-        const url = `${window.location.origin}/#/party/${partyState.roomId}`;
+        const url = `${window.location.origin}/party/${partyState.roomId}`;
         navigator.clipboard.writeText(url).then(
           () => showToast("Party invite link copied!"),
           () => prompt("Copy this party link:", url)
@@ -3936,6 +5045,12 @@ ${content}
       btnClosePartyModal.addEventListener("click", closePartyModal);
     }
 
+    if (partyModal) {
+      partyModal.addEventListener("click", (e) => {
+        if (e.target === partyModal) closePartyModal();
+      });
+    }
+
     // Watch Studio Drawer Controls
     if (btnPartyCreate) {
       btnPartyCreate.addEventListener("click", async () => {
@@ -3979,7 +5094,7 @@ ${content}
         const vid = currentWatchVideo ? currentWatchVideo.id : "";
         const url = vid
           ? `${window.location.origin}/v/${vid}?party=${partyState.roomId}`
-          : `${window.location.origin}/#/party/${partyState.roomId}`;
+          : `${window.location.origin}/party/${partyState.roomId}`;
         navigator.clipboard.writeText(url).then(
           () => showToast("Party invite link copied!"),
           () => prompt("Copy this party link:", url)
@@ -4105,7 +5220,7 @@ ${content}
             <div class="related-meta">
               <h4 class="related-title" data-orig-title="${esc(r.title)}" title="${cachedDeArrowTitle(r.id) ? `DeArrow: "${esc(cachedDeArrowTitle(r.id))}" (Original: "${esc(r.title)}")` : esc(r.title)}">${esc(cachedDeArrowTitle(r.id) || r.title)}</h4>
               <div class="related-channel">${esc(r.channel)}</div>
-              <div class="related-stats">${formatViews(r.views || 0)} • ${formatRelativeTime(r.published)}</div>
+              ${formatVideoStats(r) ? `<div class="related-stats">${formatVideoStats(r)}</div>` : ""}
             </div>
           </a>`;
         })
@@ -4131,7 +5246,7 @@ ${content}
   }
 
   // Watch Full-Page Studio Player
-  async function openWatch(videoId, explicitStartTime = null) {
+  async function openWatch(videoId, explicitStartTime = null, { fromRoute = false, listId = null } = {}) {
     if (!videoId) return;
     lastReportedPlayerState = null;
 
@@ -4160,7 +5275,7 @@ ${content}
     window.scrollTo({ top: 0, behavior: "instant" });
     applyCinemaMode();
 
-    let v = loadedVideosMap.get(videoId) || engine.byId.get(videoId);
+    let v = loadedVideosMap.get(videoId) || (engine && engine.byId && engine.byId.get(videoId));
     if (!v) {
       try {
         const res = await fetch(`/api/video?id=${encodeURIComponent(videoId)}`);
@@ -4216,7 +5331,7 @@ ${content}
           <div class="empty-state" style="padding: 60px 20px; text-align: center;">
             <p style="font-size: 20px; font-weight: 700; margin-bottom: 8px;">Video not found</p>
             <p style="color: var(--yt-text-muted); margin-bottom: 20px;">The video link could not be loaded or is invalid.</p>
-            <a href="#/" class="btn-primary" style="display: inline-block; padding: 8px 18px; border-radius: 20px; background: var(--sun); color: #12100e; font-weight: 700; text-decoration: none;">Return to Home</a>
+            <a href="/" class="btn-primary" style="display: inline-block; padding: 8px 18px; border-radius: 20px; background: var(--sun); color: #12100e; font-weight: 700; text-decoration: none;">Return to Home</a>
           </div>`;
       }
       return;
@@ -4238,10 +5353,22 @@ ${content}
     }
     saveState();
 
-    const partyQuery = (partyState && partyState.inParty && partyState.roomId) ? `?party=${partyState.roomId}` : "";
-    const cleanUrl = `/v/${v.id}${partyQuery}`;
-    if (window.location.pathname + window.location.search !== cleanUrl) {
-      window.history.replaceState(null, "", cleanUrl);
+    if (!fromRoute) {
+      const wasOnBrowse = !window.location.pathname.startsWith("/v/");
+      prevRouteWasBrowse = wasOnBrowse;
+      if (!listId && window.SuntubePlaylists && window.SuntubePlaylists.getActiveListId()) {
+        if (!window.SuntubePlaylists.isVideoInActiveContext(v.id)) {
+          window.SuntubePlaylists.clearContext();
+        }
+      }
+      const effectiveListId = listId || (window.SuntubePlaylists && window.SuntubePlaylists.getActiveListId()) || "";
+      const qParts = [];
+      if (partyState && partyState.inParty && partyState.roomId) qParts.push(`party=${encodeURIComponent(partyState.roomId)}`);
+      if (effectiveListId && effectiveListId !== "__shared__") qParts.push(`list=${encodeURIComponent(effectiveListId)}`);
+      const cleanUrl = `/v/${encodeURIComponent(v.id)}${qParts.length ? `?${qParts.join("&")}` : ""}`;
+      if (window.location.pathname + window.location.search !== cleanUrl) {
+        pushAppState(cleanUrl);
+      }
     }
 
     const iframe = document.getElementById("player-iframe");
@@ -4256,9 +5383,9 @@ ${content}
 
     // Resolve resume/start timestamp (Feature 1 & Feature 3)
     let startSec = 0;
-    if (typeof explicitStartTime === "number" && explicitStartTime > 0) {
+    if (typeof explicitStartTime === "number" && explicitStartTime >= 0) {
       startSec = Math.floor(explicitStartTime);
-    } else if (state.progress && state.progress[v.id] && state.progress[v.id].seconds > 10) {
+    } else if (state.progress && state.progress[v.id] && !state.progress[v.id].completed && state.progress[v.id].seconds > 10) {
       startSec = Math.floor(state.progress[v.id].seconds);
       showToast(`Resuming from ${formatTimestamp(startSec)}`);
     }
@@ -4277,7 +5404,7 @@ ${content}
     } else {
       ytIframeReady = false;
       const originParam = `&origin=${encodeURIComponent(window.location.origin)}`;
-      iframe.src = `https://www.youtube.com/embed/${encodeURIComponent(v.id)}?autoplay=1&enablejsapi=1&playsinline=1${originParam}${startSec > 0 ? `&start=${startSec}` : ""}`;
+      iframe.src = `https://www.youtube.com/embed/${encodeURIComponent(v.id)}?autoplay=1&enablejsapi=1&playsinline=1&rel=0&iv_load_policy=3${originParam}${startSec > 0 ? `&start=${startSec}` : ""}`;
       iframe.onload = () => {
         registerIframeListeners();
         setTimeout(registerIframeListeners, 500);
@@ -4303,22 +5430,40 @@ ${content}
       });
     }
     titleEl.textContent = cleanMojibake(v.title);
-    avatarEl.src =
-      v.channelAvatar ||
-      `https://ui-avatars.com/api/?name=${encodeURIComponent(v.channel)}&background=333&color=fff`;
+    const fallbackAvatarUrl = `https://ui-avatars.com/api/?name=${encodeURIComponent(v.channel || "C")}&background=333&color=fff`;
+    avatarEl.referrerPolicy = "no-referrer";
+    avatarEl.onerror = () => {
+      if (avatarEl.dataset.fallbackApplied) {
+        avatarEl.style.display = "none";
+        return;
+      }
+      avatarEl.dataset.fallbackApplied = "1";
+      avatarEl.src = fallbackAvatarUrl;
+    };
+    delete avatarEl.dataset.fallbackApplied;
+    avatarEl.style.display = "";
+    avatarEl.src = v.channelAvatar || fallbackAvatarUrl;
     avatarEl.style.cursor = "pointer";
     avatarEl.onclick = () => {
-      minimizeToMiniplayer();
-      window.location.hash = `#/channel/${encodeURIComponent(v.channel)}`;
+      minimizeToMiniplayer({ skipHistory: true });
+      navigateToPath(`/channel/${encodeURIComponent(v.channel)}`);
     };
     channelNameEl.textContent = v.channel;
     channelNameEl.style.cursor = "pointer";
     channelNameEl.onclick = () => {
-      minimizeToMiniplayer();
-      window.location.hash = `#/channel/${encodeURIComponent(v.channel)}`;
+      minimizeToMiniplayer({ skipHistory: true });
+      navigateToPath(`/channel/${encodeURIComponent(v.channel)}`);
     };
-    statsEl.textContent = `${formatViews(v.views || 0)}  •  ${formatRelativeTime(v.published)}`;
+    statsEl.textContent = formatVideoStats(v, "  •  ");
     descEl.textContent = cleanMojibake(v.description) || "Loading verified description from archives...";
+    const descBox = document.getElementById("watch-desc-box");
+    if (descBox) {
+      descBox.classList.remove("is-expanded");
+      descBox.onclick = (e) => {
+        if (e.target.closest("a") || window.getSelection()?.toString()) return;
+        descBox.classList.toggle("is-expanded");
+      };
+    }
 
     // Miniplayer Metadata Sync
     const miniTitle = document.getElementById("miniplayer-title");
@@ -4331,15 +5476,15 @@ ${content}
       crumbCat.textContent = v.category || "Curated";
       crumbCat.style.cursor = "pointer";
       crumbCat.onclick = () => {
-        minimizeToMiniplayer();
-        window.location.hash = v.categorySlug ? `#/?category=${encodeURIComponent(v.categorySlug)}` : "#/";
+        minimizeToMiniplayer({ skipHistory: true });
+        navigateToPath(buildFeedPath("/", v.categorySlug || ""));
       };
     }
     if (crumbTitle) crumbTitle.textContent = cleanMojibake(v.title);
     if (watchChannelFilterBtn) {
       watchChannelFilterBtn.onclick = () => {
-        minimizeToMiniplayer();
-        window.location.hash = `#/channel/${encodeURIComponent(v.channel)}`;
+        minimizeToMiniplayer({ skipHistory: true });
+        navigateToPath(`/channel/${encodeURIComponent(v.channel)}`);
       };
     }
 
@@ -4369,8 +5514,9 @@ ${content}
         } else {
           descEl.textContent = "No description provided by creator.";
         }
-        if (full.views && full.views !== 250000) {
-          statsEl.textContent = `${formatViews(full.views)}  •  ${formatRelativeTime(full.published || v.published)}`;
+        const enrichedStats = formatVideoStats(full, "  •  ");
+        if (enrichedStats) {
+          statsEl.textContent = enrichedStats;
         }
       })
       .catch(() => {
@@ -4384,6 +5530,15 @@ ${content}
     if (laterBtn) {
       laterBtn.setAttribute("data-id", v.id);
       laterBtn.onclick = null;
+    }
+    const playlistWatchBtn = document.getElementById("watch-btn-playlist");
+    if (playlistWatchBtn) {
+      playlistWatchBtn.setAttribute("data-id", v.id);
+      playlistWatchBtn.onclick = null;
+    }
+    if (window.SuntubePlaylists) {
+      const urlListId = listId || new URLSearchParams(window.location.search).get("list") || null;
+      window.SuntubePlaylists.syncWatchUI(v.id, urlListId);
     }
     updateUIButtons();
   }
@@ -4406,19 +5561,17 @@ ${content}
     if (currentWatchVideo && currentWatchVideo.id && playerCurrentSeconds >= 10) {
       const dur = currentWatchVideo.duration || 0;
       state.progress = state.progress || {};
-      if (dur > 0 && playerCurrentSeconds / dur >= 0.95) {
-        delete state.progress[currentWatchVideo.id];
-      } else {
-        state.progress[currentWatchVideo.id] = {
-          id: currentWatchVideo.id,
-          title: currentWatchVideo.title,
-          channel: currentWatchVideo.channel,
-          thumb: currentWatchVideo.thumb,
-          duration: dur,
-          seconds: playerCurrentSeconds,
-          updatedAt: Date.now(),
-        };
-      }
+      const isDone = dur > 0 && playerCurrentSeconds / dur >= 0.95;
+      state.progress[currentWatchVideo.id] = {
+        id: currentWatchVideo.id,
+        title: currentWatchVideo.title,
+        channel: currentWatchVideo.channel,
+        thumb: currentWatchVideo.thumb,
+        duration: dur,
+        seconds: isDone ? 0 : playerCurrentSeconds,
+        completed: isDone,
+        updatedAt: Date.now(),
+      };
       saveState();
     }
 
@@ -4439,7 +5592,7 @@ ${content}
     if (chipsBar) chipsBar.style.display = "";
     if (chipsWrapper) chipsWrapper.style.display = "";
     if (appEl) appEl.hidden = false;
-    document.body.classList.remove("watching-mode");
+    document.body.classList.remove("watching-mode", "cinema-mode");
     document.documentElement.classList.remove("preload-watching");
     if (watchBtnMini) watchBtnMini.classList.remove("active");
 
@@ -4449,11 +5602,17 @@ ${content}
     videoPlaybackStartTime = null;
     playerCurrentSeconds = 0;
 
-    if (window.location.pathname.startsWith("/v/") || window.location.hash.startsWith("#/v/")) {
-      const fallback = (lastBrowseHash && !lastBrowseHash.startsWith("#/v/"))
-        ? lastBrowseHash
-        : (currentCategory ? `#/?category=${encodeURIComponent(currentCategory)}` : "/");
-      window.history.replaceState(null, "", fallback);
+    if (window.location.pathname.startsWith("/v/")) {
+      let fallback;
+      if (partyState && partyState.inParty && partyState.roomId) {
+        fallback = buildFeedPath(`/party/${partyState.roomId}`, currentCategory);
+      } else {
+        fallback = (lastBrowsePath && !lastBrowsePath.startsWith("/v/"))
+          ? lastBrowsePath
+          : buildFeedPath("/", currentCategory);
+      }
+      replaceAppState(normalizePathUrl(fallback));
+      if (!hasRenderedBrowseView) handleRoute();
     }
   }
 
@@ -4465,7 +5624,7 @@ ${content}
     if (idx >= 0) {
       state.likes.splice(idx, 1);
       showToast("Removed from Liked Videos");
-      if (window.location.hash.startsWith("#/liked")) {
+      if (window.location.pathname.startsWith("/liked")) {
         const cardEl = document.querySelector(`.video-card[data-id="${id}"]`);
         if (cardEl) {
           cardEl.style.transition = "opacity 0.2s ease, transform 0.2s ease";
@@ -4546,7 +5705,7 @@ ${content}
     if (idx >= 0) {
       state.later.splice(idx, 1);
       showToast("Removed from Watch Later");
-      if (window.location.hash.startsWith("#/later")) {
+      if (window.location.pathname.startsWith("/later")) {
         const cardEl = document.querySelector(`.video-card[data-id="${id}"]`);
         if (cardEl) {
           cardEl.style.transition = "opacity 0.2s ease, transform 0.2s ease";
@@ -4578,6 +5737,41 @@ ${content}
     updateFeedShelves();
   }
 
+  function pickDismissReplacement() {
+    const path = window.location.pathname || "/";
+    const sp = new URLSearchParams(window.location.search);
+    if (
+      path.startsWith("/history") ||
+      path.startsWith("/liked") ||
+      path.startsWith("/later") ||
+      path.startsWith("/studied") ||
+      path.startsWith("/channel/") ||
+      sp.has("q")
+    ) {
+      return null;
+    }
+
+    const dismissedSet = new Set(state.dismissed || []);
+    const onScreen = new Set();
+    document.querySelectorAll(".video-card[data-id]").forEach((card) => {
+      const cid = card.getAttribute("data-id");
+      if (cid) onScreen.add(cid);
+    });
+    const mutes = (state.algorithm && state.algorithm.mutes) || {};
+
+    const pool = (DATA.videos || []).filter((v) => {
+      if (!v || !v.id || dismissedSet.has(v.id) || onScreen.has(v.id)) return false;
+      const slug = getCanonicalSlug(v);
+      if (mutes[slug]) return false;
+      if (currentCategory && slug !== currentCategory) return false;
+      if (hasRuntimeFilter() && !matchesRuntimeFilter(v.duration)) return false;
+      return true;
+    });
+
+    if (!pool.length) return null;
+    return pool[Math.floor(Math.random() * pool.length)];
+  }
+
   function dismissVideo(id) {
     if (!id) return;
     state.dismissed = (state.dismissed || []).filter(Boolean);
@@ -4585,9 +5779,88 @@ ${content}
       state.dismissed.push(id);
       saveState();
     }
-    showToast("Video hidden");
     const safeId = typeof CSS !== "undefined" && typeof CSS.escape === "function" ? CSS.escape(id) : id;
-    document.querySelectorAll(`.video-card[data-id="${safeId}"]`).forEach((el) => el.remove());
+    const swapped = [];
+    let tickId = null;
+    let doneId = null;
+
+    function undoDismiss() {
+      if (tickId) clearInterval(tickId);
+      if (doneId) clearTimeout(doneId);
+      state.dismissed = (state.dismissed || []).filter((x) => x !== id);
+      saveState();
+      swapped.forEach(({ el, placeholder }) => {
+        if (placeholder.isConnected) {
+          placeholder.replaceWith(el);
+        }
+      });
+    }
+
+    const canReplace = Boolean(pickDismissReplacement());
+    const actionWord = canReplace ? "Replacing" : "Removing";
+
+    document.querySelectorAll(`.video-card[data-id="${safeId}"]`).forEach((el) => {
+      const placeholder = document.createElement("div");
+      placeholder.className = "video-card-dismissed";
+      placeholder.innerHTML = `
+        <span class="video-card-dismissed-text">Video hidden</span>
+        <span class="video-card-dismissed-timer">${actionWord} in 5s</span>
+        <button type="button" class="video-card-undo-btn">Undo</button>
+        <div class="video-card-dismissed-bar"><div class="video-card-dismissed-bar-fill"></div></div>
+      `;
+      const undoBtn = placeholder.querySelector(".video-card-undo-btn");
+      if (undoBtn) undoBtn.addEventListener("click", undoDismiss);
+      swapped.push({ el, placeholder });
+      el.replaceWith(placeholder);
+    });
+
+    if (!swapped.length) {
+      showToast("Video hidden", {
+        label: "Undo",
+        onClick: undoDismiss,
+      });
+      return;
+    }
+
+    let remaining = 5;
+    tickId = setInterval(() => {
+      remaining -= 1;
+      if (remaining <= 0) {
+        clearInterval(tickId);
+        tickId = null;
+        return;
+      }
+      swapped.forEach(({ placeholder }) => {
+        if (!placeholder.isConnected) return;
+        const timerEl = placeholder.querySelector(".video-card-dismissed-timer");
+        if (timerEl) timerEl.textContent = `${actionWord} in ${remaining}s`;
+      });
+    }, 1000);
+
+    doneId = setTimeout(() => {
+      if (tickId) {
+        clearInterval(tickId);
+        tickId = null;
+      }
+      swapped.forEach(({ placeholder }) => {
+        if (!placeholder.isConnected) return;
+        const grid = placeholder.closest("#main-video-grid");
+        const rep = grid ? pickDismissReplacement() : null;
+        if (rep) {
+          const tmp = document.createElement("div");
+          tmp.innerHTML = renderVideoCard(rep);
+          const newCard = tmp.firstElementChild;
+          if (newCard) {
+            const parent = placeholder.parentNode;
+            placeholder.replaceWith(newCard);
+            updateUIButtons();
+            if (parent) hydrateDeArrowTitles(parent);
+            return;
+          }
+        }
+        placeholder.remove();
+      });
+    }, 5000);
   }
 
   function updateUIButtons() {
@@ -4632,13 +5905,60 @@ ${content}
       }
     });
 
+    if (window.SuntubePlaylists) {
+      document.querySelectorAll('[data-action="playlist-popover"]').forEach((btn) => {
+        const id = btn.getAttribute("data-id");
+        if (!id) return;
+        const inPl = window.SuntubePlaylists.isVideoInAnyPlaylist(id);
+        btn.classList.toggle("active", inPl);
+        btn.setAttribute("title", inPl ? "Saved in playlist" : "Save to playlist");
+        if (btn.id === "watch-btn-playlist") {
+          const span = btn.querySelector("span");
+          if (span) span.textContent = inPl ? "In Playlist" : "Save";
+        } else if (btn.classList.contains("quick-btn")) {
+          btn.innerHTML = inPl ? window.SuntubePlaylists.SAVE_CHECK_SVG : window.SuntubePlaylists.SAVE_BADGE_SVG;
+        }
+      });
+    }
+
     updateBadges();
   }
 
   // Global event delegation
   document.addEventListener("click", (e) => {
     const btn = e.target.closest("[data-action]");
-    if (!btn) return;
+    if (!btn) {
+      const link = e.target.closest("a[href]");
+      if (
+        !link ||
+        e.metaKey ||
+        e.ctrlKey ||
+        e.shiftKey ||
+        e.altKey ||
+        e.button !== 0 ||
+        link.target === "_blank" ||
+        link.hasAttribute("download")
+      ) {
+        return;
+      }
+      const rawHref = (link.getAttribute("href") || "").trim();
+      if (!rawHref || /^(javascript|mailto|tel):/i.test(rawHref)) return;
+      try {
+        const url = new URL(link.href, window.location.origin);
+        if (
+          url.origin === window.location.origin &&
+          !url.pathname.startsWith("/api/") &&
+          !/\.(pdf|zip|png|jpg|jpeg|svg|ico|json|css|js|woff2)$/i.test(url.pathname)
+        ) {
+          e.preventDefault();
+          const target = url.hash && url.hash.startsWith("#/")
+            ? url.hash.slice(1)
+            : url.pathname + url.search + (url.hash && url.hash.startsWith("#share=") ? url.hash : "");
+          navigateToPath(target);
+        }
+      } catch (_) {}
+      return;
+    }
     const action = btn.getAttribute("data-action");
     const id = btn.getAttribute("data-id");
 
@@ -4658,8 +5978,10 @@ ${content}
       e.stopPropagation();
       const ch = btn.getAttribute("data-channel");
       if (ch) {
-        if (watchView && !watchView.hidden) closeWatch();
-        window.location.hash = `#/channel/${encodeURIComponent(ch)}`;
+        if (watchView && !watchView.hidden && !watchView.classList.contains("miniplayer-mode")) {
+          minimizeToMiniplayer({ skipHistory: true });
+        }
+        navigateToPath(`/channel/${encodeURIComponent(ch)}`);
       }
     } else if (action === "dismiss-continue") {
       e.preventDefault();
@@ -4722,7 +6044,7 @@ ${content}
         showToast("Removed from Watch Later");
       }
     } else if (action === "close-watch") {
-      minimizeToMiniplayer();
+      minimizeToMiniplayer({ goBack: true });
     } else if (action === "toggle-miniplayer") {
       e.stopPropagation();
       toggleMiniplayer();
@@ -4743,6 +6065,13 @@ ${content}
       e.stopPropagation();
       const targetId = id || (currentWatchVideo && currentWatchVideo.id);
       if (targetId) toggleLater(targetId);
+    } else if (action === "playlist-popover") {
+      e.preventDefault();
+      e.stopPropagation();
+      const targetId = id || (currentWatchVideo && currentWatchVideo.id);
+      if (targetId && window.SuntubePlaylists) {
+        window.SuntubePlaylists.openSavePopover(targetId, btn);
+      }
     } else if (action === "toggle-studied") {
       e.stopPropagation();
       if (id) toggleStudied(id);
@@ -4853,11 +6182,24 @@ ${content}
 
   // The My Algorithm modal doubles as the Settings modal: "features" is the
   // switches tab, "visualize" / "tune" / "categories" are the algorithm tabs.
+  let algoDraft = null;
+  function cloneAlgorithmState() {
+    const a = state.algorithm || {};
+    return {
+      diversity: typeof a.diversity === "number" ? a.diversity : 0.35,
+      depth: typeof a.depth === "number" ? a.depth : 0.5,
+      discovery: typeof a.discovery === "number" ? a.discovery : 0.5,
+      boosts: { ...(a.boosts || {}) },
+      mutes: { ...(a.mutes || {}) },
+    };
+  }
+
   function openAlgorithmModal(tab = "features") {
     if (window.innerWidth <= 768) {
       document.body.classList.remove("sidebar-open");
     }
     if (!algoModal) return;
+    algoDraft = cloneAlgorithmState();
     algoModal.hidden = false;
     algoModal.style.display = "flex";
     syncSettingsSwitches();
@@ -4866,16 +6208,24 @@ ${content}
   }
 
   function closeAlgorithmModal() {
-    if (!algoModal) return;
+    if (!algoModal || algoModal.hidden) return false;
     algoModal.hidden = true;
     algoModal.style.display = "none";
-    if (window.location.hash === "#/algorithm" || window.location.hash === "#/settings") {
-      window.location.hash = "#/";
+    algoDraft = null;
+    const path = window.location.pathname || "/";
+    if (path === "/algorithm" || path === "/settings") {
+      if (currentHistoryIdx > 0) {
+        window.history.back();
+      } else {
+        navigateToPath("/", { replace: true });
+      }
+      return true;
     }
+    return false;
   }
 
   function renderAlgorithmModalContent() {
-    const algo = state.algorithm || { diversity: 0.35, depth: 0.5, discovery: 0.4, boosts: {}, mutes: {} };
+    const algo = algoDraft || (algoDraft = cloneAlgorithmState());
 
     // Update Summary Stats
     const statsEl = document.getElementById("algo-summary-stats");
@@ -4885,16 +6235,16 @@ ${content}
       const notesCount = Object.keys(state.notes || {}).length;
       statsEl.innerHTML = `
         <div class="algo-stat-card">
-          <div class="algo-stat-num">${likesCount}</div>
-          <div class="algo-stat-lbl">Liked Signals</div>
+          <div class="algo-stat-num">${historyCount}</div>
+          <div class="algo-stat-lbl">Watched</div>
         </div>
         <div class="algo-stat-card">
-          <div class="algo-stat-num">${historyCount}</div>
-          <div class="algo-stat-lbl">Watched Signals</div>
+          <div class="algo-stat-num">${likesCount}</div>
+          <div class="algo-stat-lbl">Liked</div>
         </div>
         <div class="algo-stat-card">
           <div class="algo-stat-num">${notesCount}</div>
-          <div class="algo-stat-lbl">Notes Studied</div>
+          <div class="algo-stat-lbl">Notes</div>
         </div>
       `;
     }
@@ -4915,123 +6265,276 @@ ${content}
       })
       .sort((a, b) => b.weight - a.weight);
 
-    const affinityList = document.getElementById("algo-affinity-list");
-    if (affinityList) {
-      if (totalWeight <= 1 && (state.likes || []).length === 0 && (state.history || []).length === 0) {
-        affinityList.innerHTML = `<div style="font-size:12px; color:var(--yt-text-tertiary); padding: 8px 0;">Your taste profile is currently pristine. Watch or like essays to see your topic distribution populate.</div>`;
+    const activeTopics = sortedCats.filter((c) => c.weight > 0);
+    const tasteSummaryEl = document.getElementById("algo-taste-summary");
+    if (tasteSummaryEl) {
+      if (activeTopics.length >= 2) {
+        tasteSummaryEl.innerHTML = `You lean most toward <strong>${esc(activeTopics[0].label)}</strong> and <strong>${esc(activeTopics[1].label)}</strong> · computed locally in this browser.`;
+      } else if (activeTopics.length === 1) {
+        tasteSummaryEl.innerHTML = `You lean most toward <strong>${esc(activeTopics[0].label)}</strong> · computed locally in this browser.`;
       } else {
-        affinityList.innerHTML = sortedCats
-          .filter((c) => c.pct > 0 || c.weight > 0)
-          .slice(0, 6)
-          .map((c) => `
-            <div class="algo-affinity-row">
-              <div class="algo-affinity-header">
-                <span>${esc(c.label)}</span>
-                <span style="font-family:var(--mono-font); font-size:11.5px; color:var(--golden-hour);">${c.pct}%</span>
-              </div>
-              <div class="algo-affinity-bar-bg">
-                <div class="algo-affinity-bar-fill" style="width: ${Math.max(6, c.pct)}%;"></div>
-              </div>
-            </div>
-          `).join("");
+        tasteSummaryEl.textContent = "Watch, like, or take notes on a few videos to see your taste take shape — everything stays in this browser.";
       }
     }
 
-    // Top Creators
+    const affinityList = document.getElementById("algo-affinity-list");
+    if (affinityList) {
+      if (!activeTopics.length) {
+        affinityList.innerHTML = `<div class="algo-empty-note">Nothing here yet — start watching or liking videos to see your top topics.</div>`;
+      } else {
+        affinityList.innerHTML = activeTopics
+          .slice(0, 6)
+          .map((c) => {
+            const isBoosted = Boolean(algo.boosts && algo.boosts[c.id]);
+            return `
+              <a href="/?category=${encodeURIComponent(c.id)}" class="algo-affinity-row" data-taste-cat="${esc(c.id)}">
+                <div class="algo-affinity-header">
+                  <span class="algo-affinity-label-wrap">
+                    <span>${esc(c.label)}</span>
+                    ${isBoosted ? `<span class="algo-affinity-boost">Boosted</span>` : ""}
+                  </span>
+                  <span class="algo-affinity-pct">${c.pct}%</span>
+                </div>
+                <div class="algo-affinity-bar-bg">
+                  <div class="algo-affinity-bar-fill" style="width: ${Math.max(6, c.pct)}%;"></div>
+                </div>
+              </a>
+            `;
+          }).join("");
+
+        affinityList.querySelectorAll(".algo-affinity-row").forEach((link) => {
+          link.onclick = (e) => {
+            if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || e.button !== 0) return;
+            e.preventDefault();
+            const cid = link.getAttribute("data-taste-cat");
+            closeAlgorithmModal();
+            navigateToPath(buildFeedPath("/", cid));
+          };
+        });
+      }
+    }
+
+    // Favorite Creators (with avatars, clickable)
     const creatorChips = document.getElementById("algo-creator-chips");
     if (creatorChips) {
       const topCreators = Object.entries(creatorTally)
         .sort((a, b) => b[1] - a[1])
         .slice(0, 8);
       if (!topCreators.length) {
-        creatorChips.innerHTML = `<div style="font-size:12px; color:var(--yt-text-tertiary);">No creator affinities recorded yet.</div>`;
+        creatorChips.innerHTML = `<div class="algo-empty-note">Creators you watch or like will show up here.</div>`;
       } else {
-        creatorChips.innerHTML = topCreators.map(([name, count]) => `
-          <div class="algo-creator-badge">
-            <span>${esc(name)}</span>
-            <span class="creator-count">${Math.round(count * 10) / 10}</span>
-          </div>
-        `).join("");
+        const channelsPool = (cachedChannels && cachedChannels.length > 0)
+          ? cachedChannels
+          : ((typeof window !== "undefined" && Array.isArray(window.SUNTUBE_CHANNELS) && window.SUNTUBE_CHANNELS) || []);
+        const avatarByLowerName = new Map();
+        for (const ch of channelsPool) {
+          if (ch.name && ch.avatar) avatarByLowerName.set(ch.name.toLowerCase().trim(), ch.avatar);
+        }
+
+        creatorChips.innerHTML = topCreators.map(([name]) => {
+          const av = avatarByLowerName.get(name.toLowerCase().trim()) || (window.CHANNEL_AVATARS && window.CHANNEL_AVATARS[name]) || "";
+          const initial = (name || "C").charAt(0).toUpperCase();
+          const avatarHtml = av
+            ? `<img class="algo-creator-avatar" src="${esc(av)}" alt="" loading="lazy" referrerpolicy="no-referrer" onerror="this.style.display='none';this.nextElementSibling.style.display='flex';" /><span class="algo-creator-avatar-fallback" style="display:none;">${esc(initial)}</span>`
+            : `<span class="algo-creator-avatar-fallback">${esc(initial)}</span>`;
+          return `
+            <a href="/channel/${encodeURIComponent(name)}" class="algo-creator-card" data-taste-channel="${esc(name)}">
+              ${avatarHtml}
+              <span class="algo-creator-name">${esc(name)}</span>
+            </a>
+          `;
+        }).join("");
+
+        creatorChips.querySelectorAll(".algo-creator-card").forEach((link) => {
+          link.onclick = (e) => {
+            if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || e.button !== 0) return;
+            e.preventDefault();
+            const chName = link.getAttribute("data-taste-channel");
+            closeAlgorithmModal();
+            navigateToPath(`/channel/${encodeURIComponent(chName)}`);
+          };
+        });
       }
     }
 
-    // Setup Sliders
+    // Setup Feed Vibe Segmented Controls & Presets
     const sDiversity = document.getElementById("slider-algo-diversity");
     const sDepth = document.getElementById("slider-algo-depth");
     const sDiscovery = document.getElementById("slider-algo-discovery");
-    const vDiversity = document.getElementById("val-algo-diversity");
-    const vDepth = document.getElementById("val-algo-depth");
-    const vDiscovery = document.getElementById("val-algo-discovery");
 
-    if (sDiversity) sDiversity.value = algo.diversity ?? 0.35;
-    if (sDepth) sDepth.value = algo.depth ?? 0.5;
-    if (sDiscovery) sDiscovery.value = algo.discovery ?? 0.4;
-
-    const updateSliderLabels = () => {
-      if (vDiversity && sDiversity) {
-        const d = Number(sDiversity.value);
-        let lbl = `${d}`;
-        if (d <= 0.2) lbl += " (Laser Focus)";
-        else if (d >= 0.5) lbl += " (High Serendipity)";
-        vDiversity.textContent = lbl;
-      }
-      if (vDepth && sDepth) {
-        const dp = Number(sDepth.value);
-        let lbl = "Balanced";
-        if (dp >= 0.7) lbl = "Prefers 40m+ Monographs";
-        else if (dp <= 0.3) lbl = "Prefers 15-20m Overviews";
-        vDepth.textContent = lbl;
-      }
-      if (vDiscovery && sDiscovery) {
-        const dc = Number(sDiscovery.value);
-        let lbl = "Balanced";
-        if (dc >= 0.7) lbl = "Prioritize Fresh Curators";
-        else if (dc <= 0.3) lbl = "Prioritize Familiar Canon";
-        vDiscovery.textContent = lbl;
-      }
+    const ALGO_PRESETS = {
+      focus: { diversity: 0.15, depth: 0.85, discovery: 0.2 },
+      balanced: { diversity: 0.35, depth: 0.5, discovery: 0.5 },
+      explore: { diversity: 0.65, depth: 0.2, discovery: 0.85 },
     };
-    updateSliderLabels();
 
-    if (sDiversity) sDiversity.oninput = updateSliderLabels;
-    if (sDepth) sDepth.oninput = updateSliderLabels;
-    if (sDiscovery) sDiscovery.oninput = updateSliderLabels;
+    const snapBucket = (target, rawVal) => {
+      const n = Number(rawVal);
+      if (target === "diversity") {
+        if (n <= 0.25) return "0.15";
+        if (n <= 0.5) return "0.35";
+        return "0.65";
+      }
+      if (n <= 0.3) return "0.2";
+      if (n >= 0.7) return "0.85";
+      return "0.5";
+    };
 
-    // Category Grid Boost / Mute
+    if (sDiversity) sDiversity.value = snapBucket("diversity", algo.diversity ?? 0.35);
+    if (sDepth) sDepth.value = snapBucket("depth", algo.depth ?? 0.5);
+    if (sDiscovery) sDiscovery.value = snapBucket("discovery", algo.discovery ?? 0.5);
+
+    const syncFeedVibeUI = () => {
+      const valMap = {
+        diversity: sDiversity ? sDiversity.value : "0.35",
+        depth: sDepth ? sDepth.value : "0.5",
+        discovery: sDiscovery ? sDiscovery.value : "0.5",
+      };
+
+      document.querySelectorAll(".algo-seg-group").forEach((group) => {
+        const target = group.getAttribute("data-seg-target");
+        const activeVal = valMap[target];
+        group.querySelectorAll(".algo-seg-btn").forEach((btn) => {
+          const isMatch = btn.getAttribute("data-val") === activeVal;
+          btn.classList.toggle("active", isMatch);
+          btn.setAttribute("aria-checked", isMatch ? "true" : "false");
+        });
+      });
+
+      const d = Number(valMap.diversity);
+      const dp = Number(valMap.depth);
+      const dc = Number(valMap.discovery);
+      document.querySelectorAll(".algo-preset-card").forEach((btn) => {
+        const p = ALGO_PRESETS[btn.getAttribute("data-preset")];
+        const match = Boolean(p && d === p.diversity && dp === p.depth && dc === p.discovery);
+        btn.classList.toggle("active", match);
+      });
+    };
+    syncFeedVibeUI();
+
+    document.querySelectorAll(".algo-seg-group").forEach((group) => {
+      const target = group.getAttribute("data-seg-target");
+      const inputEl = target === "diversity" ? sDiversity : (target === "depth" ? sDepth : sDiscovery);
+      group.querySelectorAll(".algo-seg-btn").forEach((btn) => {
+        btn.onclick = () => {
+          const v = btn.getAttribute("data-val");
+          if (inputEl) inputEl.value = v;
+          if (target) algo[target] = Number(v);
+          syncFeedVibeUI();
+        };
+      });
+    });
+
+    document.querySelectorAll(".algo-preset-card").forEach((btn) => {
+      btn.onclick = () => {
+        const p = ALGO_PRESETS[btn.getAttribute("data-preset")];
+        if (!p) return;
+        if (sDiversity) sDiversity.value = String(p.diversity);
+        if (sDepth) sDepth.value = String(p.depth);
+        if (sDiscovery) sDiscovery.value = String(p.discovery);
+        algo.diversity = p.diversity;
+        algo.depth = p.depth;
+        algo.discovery = p.discovery;
+        syncFeedVibeUI();
+      };
+    });
+
+    // Category Grid Boost / Mute (grouped by 4 macro-domains)
+    const catSummaryEl = document.getElementById("algo-cat-summary");
+    if (catSummaryEl) {
+      const bCount = Object.keys(algo.boosts || {}).filter((k) => algo.boosts[k]).length;
+      const mCount = Object.keys(algo.mutes || {}).filter((k) => algo.mutes[k]).length;
+      const parts = [];
+      if (bCount) parts.push(`${bCount} boosted`);
+      if (mCount) parts.push(`${mCount} muted`);
+      catSummaryEl.textContent = parts.length ? parts.join(" · ") : "All default";
+    }
+
     const catGrid = document.getElementById("algo-category-grid");
     if (catGrid) {
-      catGrid.innerHTML = categories.map((cat) => {
+      const ALGO_DOMAIN_GROUPS = [
+        {
+          title: "Sciences & Systems",
+          slugs: ["coding-software-ai", "maths-engineering", "physics-chemistry-space", "biology-medicine", "tech-news-hardware", "automobiles-aviation"],
+        },
+        {
+          title: "Humanities & World",
+          slugs: ["video-essays", "history-mythology", "philosophy-psychology", "world-news-geopolitics", "business-law", "edutainment"],
+        },
+        {
+          title: "Arts, Stories & Play",
+          slugs: ["art-music-design", "anime-movies-books", "game-design-essays", "gaming-challenges", "comedy", "stand-up-performance", "creepy-horror-weird"],
+        },
+        {
+          title: "Craft, Life & Curiosities",
+          slugs: ["craft-restore", "food-and-drink", "travel-socioculture", "sports", "misc"],
+        },
+      ];
+
+      const catById = new Map(categories.map((c) => [c.id, c]));
+      const assigned = new Set();
+      const grouped = ALGO_DOMAIN_GROUPS.map((g) => {
+        const items = [];
+        for (const slug of g.slugs) {
+          if (catById.has(slug) && !assigned.has(slug)) {
+            items.push(catById.get(slug));
+            assigned.add(slug);
+          }
+        }
+        return { title: g.title, items };
+      });
+      const unmapped = categories.filter((c) => !assigned.has(c.id));
+      if (unmapped.length > 0) grouped[grouped.length - 1].items.push(...unmapped);
+
+      const renderChip = (cat) => {
         const isBoosted = Boolean(algo.boosts && algo.boosts[cat.id]);
         const isMuted = Boolean(algo.mutes && algo.mutes[cat.id]);
-        let cls = "";
-        let status = "Normal";
-        if (isBoosted) {
-          cls = "boosted";
-          status = "+30% Boost";
-        } else if (isMuted) {
-          cls = "muted";
-          status = "Muted";
-        }
+        const cls = isBoosted ? "boosted" : (isMuted ? "muted" : "");
         return `
           <div class="algo-cat-chip ${cls}" data-cat-id="${esc(cat.id)}">
-            <span>${esc(cat.label)}</span>
-            <span class="algo-cat-state-tag">${status}</span>
+            <span class="algo-cat-name" title="${esc(cat.label)}">${esc(cat.label)}</span>
+            <div class="algo-cat-actions">
+              <button type="button" class="algo-cat-act-btn algo-cat-act-boost${isBoosted ? " active" : ""}" data-cat-id="${esc(cat.id)}" data-act="boost" aria-pressed="${isBoosted}" title="Boost ${esc(cat.label)}">
+                <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="12" y1="19" x2="12" y2="5"/><polyline points="5 12 12 5 19 12"/></svg>
+              </button>
+              <button type="button" class="algo-cat-act-btn algo-cat-act-mute${isMuted ? " active" : ""}" data-cat-id="${esc(cat.id)}" data-act="mute" aria-pressed="${isMuted}" title="Mute ${esc(cat.label)}">
+                <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><line x1="5.6" y1="5.6" x2="18.4" y2="18.4"/></svg>
+              </button>
+            </div>
           </div>
         `;
-      }).join("");
+      };
 
-      catGrid.querySelectorAll(".algo-cat-chip").forEach((chip) => {
-        chip.onclick = () => {
-          const cid = chip.getAttribute("data-cat-id");
+      catGrid.innerHTML = grouped
+        .filter((g) => g.items.length > 0)
+        .map((g) => `
+          <div class="algo-domain-group">
+            <div class="algo-domain-header">${esc(g.title)}</div>
+            <div class="algo-domain-chips">
+              ${g.items.map(renderChip).join("")}
+            </div>
+          </div>
+        `).join("");
+
+      catGrid.querySelectorAll(".algo-cat-act-btn").forEach((btn) => {
+        btn.onclick = () => {
+          const cid = btn.getAttribute("data-cat-id");
+          const act = btn.getAttribute("data-act");
           algo.boosts = algo.boosts || {};
           algo.mutes = algo.mutes || {};
 
-          if (algo.boosts[cid]) {
-            delete algo.boosts[cid];
-            algo.mutes[cid] = true;
-          } else if (algo.mutes[cid]) {
-            delete algo.mutes[cid];
-          } else {
-            algo.boosts[cid] = true;
+          if (act === "boost") {
+            if (algo.boosts[cid]) delete algo.boosts[cid];
+            else {
+              algo.boosts[cid] = true;
+              delete algo.mutes[cid];
+            }
+          } else if (act === "mute") {
+            if (algo.mutes[cid]) delete algo.mutes[cid];
+            else {
+              algo.mutes[cid] = true;
+              delete algo.boosts[cid];
+            }
           }
           renderAlgorithmModalContent();
         };
@@ -5049,14 +6552,23 @@ ${content}
       const sDepth = document.getElementById("slider-algo-depth");
       const sDiscovery = document.getElementById("slider-algo-discovery");
 
-      state.algorithm = state.algorithm || {};
-      if (sDiversity) state.algorithm.diversity = Number(sDiversity.value);
-      if (sDepth) state.algorithm.depth = Number(sDepth.value);
-      if (sDiscovery) state.algorithm.discovery = Number(sDiscovery.value);
+      const next = algoDraft ? {
+        diversity: sDiversity ? Number(sDiversity.value) : algoDraft.diversity,
+        depth: sDepth ? Number(sDepth.value) : algoDraft.depth,
+        discovery: sDiscovery ? Number(sDiscovery.value) : algoDraft.discovery,
+        boosts: { ...(algoDraft.boosts || {}) },
+        mutes: { ...(algoDraft.mutes || {}) },
+      } : {
+        ...(state.algorithm || {}),
+        diversity: sDiversity ? Number(sDiversity.value) : 0.35,
+        depth: sDepth ? Number(sDepth.value) : 0.5,
+        discovery: sDiscovery ? Number(sDiscovery.value) : 0.5,
+      };
+      state.algorithm = next;
 
       saveState();
-      closeAlgorithmModal();
-      handleRoute();
+      const navigated = closeAlgorithmModal();
+      if (!navigated) handleRoute();
       showToast("Algorithm tuned • Feed reranked");
     });
   }
@@ -5068,12 +6580,14 @@ ${content}
       state.algorithm = {
         diversity: 0.35,
         depth: 0.5,
-        discovery: 0.4,
+        discovery: 0.5,
         boosts: {},
         mutes: {},
       };
+      algoDraft = cloneAlgorithmState();
       saveState();
       renderAlgorithmModalContent();
+      handleRoute({ keepSettingsOpen: true });
       showToast("Algorithm reset to defaults");
     });
   }
@@ -5085,35 +6599,48 @@ ${content}
       state.likes = [];
       state.history = [];
       state.later = [];
+      state.laterCache = {};
+      state.signalMeta = {};
       state.seen = {};
       saveState();
+      updateUIButtons();
       renderAlgorithmModalContent();
       showToast("Taste profile and viewing signals reset");
-      handleRoute();
+      handleRoute({ keepSettingsOpen: true });
     });
   }
 
-  const btnAlgoExport = document.getElementById("btn-algo-export");
-  if (btnAlgoExport) {
-    btnAlgoExport.addEventListener("click", () => {
-      const profile = engine.buildProfile(state);
-      const exportData = {
-        settings: state.algorithm,
-        interactions: {
-          likesCount: (state.likes || []).length,
-          historyCount: (state.history || []).length,
-          notesCount: Object.keys(state.notes || {}).length,
-        },
-        topicAffinities: Object.fromEntries(profile.areas || []),
-        topKeywords: Array.from(profile.terms ? profile.terms.entries() : []).slice(0, 20),
-      };
-      const json = JSON.stringify(exportData, null, 2);
-      if (navigator.clipboard && navigator.clipboard.writeText) {
-        navigator.clipboard.writeText(json);
-        showToast("Taste vector JSON copied to clipboard!");
-      } else {
-        window.prompt("Taste Vector JSON:", json);
+  const btnSettingsClearHistory = document.getElementById("btn-settings-clear-history");
+  if (btnSettingsClearHistory) {
+    btnSettingsClearHistory.addEventListener("click", () => {
+      if (!confirm("Clear your entire watch history?")) return;
+      state.history = [];
+      saveState();
+      updateUIButtons();
+      updateFeedShelves();
+      renderAlgorithmModalContent();
+      if ((window.location.pathname || "").startsWith("/history")) {
+        renderFeed([], "Watch History");
       }
+      showToast("Cleared watch history");
+    });
+  }
+
+  const btnSettingsClearContinue = document.getElementById("btn-settings-clear-continue");
+  if (btnSettingsClearContinue) {
+    btnSettingsClearContinue.addEventListener("click", () => {
+      const prevProgress = { ...(state.progress || {}) };
+      state.progress = {};
+      saveState();
+      updateFeedShelves();
+      showToast("Cleared continue watching history", {
+        label: "Undo",
+        onClick: () => {
+          state.progress = prevProgress;
+          saveState();
+          updateFeedShelves();
+        },
+      });
     });
   }
 
@@ -5157,19 +6684,33 @@ ${content}
         const rawState = parsed && typeof parsed === "object" && parsed.state && typeof parsed.state === "object"
           ? parsed.state
           : parsed;
-        const knownKeys = ["likes", "later", "history", "notes", "progress", "algorithm", "settings", "dismissed", "theme"];
+        const knownKeys = ["likes", "later", "history", "notes", "progress", "playlists", "algorithm", "settings", "dismissed", "theme"];
         if (!rawState || typeof rawState !== "object" || !knownKeys.some((k) => k in rawState)) {
           throw new Error("Invalid backup format");
         }
         Object.assign(state, normalizeState(rawState));
         saveState();
+        if (window.SuntubePlaylists) {
+          window.SuntubePlaylists.clearContext();
+          window.SuntubePlaylists.renderSidebarPlaylists();
+        }
         if (parsed && parsed.dearrowTitles && typeof parsed.dearrowTitles === "object") {
+          dearrowTitleCache.clear();
+          for (const [k, val] of Object.entries(parsed.dearrowTitles)) {
+            if (typeof val === "string") dearrowTitleCache.set(k, val);
+          }
           try {
             localStorage.setItem("dearrow_titles", JSON.stringify(parsed.dearrowTitles));
           } catch {}
         }
         document.documentElement.setAttribute("data-theme", state.theme === "light" ? "light" : "dark");
         syncSettingsSwitches();
+        applySettingChange("sponsorBlock");
+        applySettingChange("deArrow");
+        applySettingChange("returnDislike");
+        renderSavedRuntimePills();
+        syncRuntimeFilterUI();
+        algoDraft = cloneAlgorithmState();
         renderAlgorithmModalContent();
         updateUIButtons();
         handleRoute();
@@ -5227,13 +6768,15 @@ ${content}
     });
     if (on) {
       loadDeArrowWatchTitle(currentWatchVideo);
-      const fullWatch = watchView && !watchView.hidden && !watchView.classList.contains("miniplayer-mode");
-      hydrateDeArrowTitles(fullWatch ? document.getElementById("watch-related-list") : appEl);
+      hydrateDeArrowTitles(document);
     } else if (currentWatchVideo && currentWatchVideo.title) {
       const cleanedTitle = cleanMojibake(currentWatchVideo.title);
       const watchTitle = document.getElementById("watch-title");
       const miniTitle = document.getElementById("miniplayer-title");
-      if (watchTitle) watchTitle.textContent = cleanedTitle;
+      if (watchTitle) {
+        watchTitle.textContent = cleanedTitle;
+        watchTitle.setAttribute("title", cleanedTitle);
+      }
       if (miniTitle) miniTitle.textContent = cleanedTitle;
       if (crumbTitle) crumbTitle.textContent = cleanedTitle;
     }
@@ -5350,6 +6893,7 @@ ${content}
   if (btnCloseAlgo) {
     btnCloseAlgo.addEventListener("click", (e) => {
       e.preventDefault();
+      e.stopPropagation();
       closeAlgorithmModal();
     });
   }
@@ -5583,8 +7127,8 @@ ${content}
         searchInput.value = "";
         updateSearchClearVisibility();
         searchInput.blur();
-        if (window.location.hash.includes("q=")) {
-          window.location.hash = "#/";
+        if (new URLSearchParams(window.location.search).has("q")) {
+          navigateToPath("/");
         }
       }
     });
@@ -5597,8 +7141,8 @@ ${content}
         updateSearchClearVisibility();
         searchInput.focus();
       }
-      if (window.location.hash.includes("q=")) {
-        window.location.hash = "#/";
+      if (new URLSearchParams(window.location.search).has("q")) {
+        navigateToPath("/");
       }
     });
   }
@@ -5616,7 +7160,10 @@ ${content}
           return;
         }
         currentCategory = "";
-        window.location.hash = `#/?q=${encodeURIComponent(val)}`;
+        navigateToPath(`/?q=${encodeURIComponent(val)}`);
+      } else if (new URLSearchParams(window.location.search).has("q") || window.location.pathname !== "/") {
+        currentCategory = "";
+        navigateToPath("/");
       }
     });
   }
@@ -5674,7 +7221,55 @@ ${content}
     return null;
   }
 
+  function closeTopmostOpenModal() {
+    if (window.SuntubePlaylists && window.SuntubePlaylists.isSavePopoverOpen()) {
+      window.SuntubePlaylists.closeSavePopover();
+      return true;
+    }
+    const isVisible = (el) => Boolean(el && !el.hidden && el.style.display !== "none");
+    const reportModal = document.getElementById("report-modal");
+    if (isVisible(reportModal)) {
+      closeReportModal();
+      return true;
+    }
+    if (isVisible(partyModal)) {
+      closePartyModal();
+      return true;
+    }
+    const suggestModal = document.getElementById("suggest-modal");
+    if (isVisible(suggestModal)) {
+      closeSuggest();
+      return true;
+    }
+    const helpModal = document.getElementById("help");
+    if (isVisible(helpModal)) {
+      closeHelp();
+      return true;
+    }
+    const aboutModal = document.getElementById("about-modal");
+    if (isVisible(aboutModal)) {
+      closeAbout();
+      return true;
+    }
+    if (isVisible(algoModal)) {
+      closeAlgorithmModal();
+      return true;
+    }
+    const changelogModal = document.getElementById("changelog-modal");
+    if (isVisible(changelogModal)) {
+      changelogModal.hidden = true;
+      changelogModal.style.display = "none";
+      return true;
+    }
+    return false;
+  }
+
   window.addEventListener("keydown", (e) => {
+    if (e.key === "Escape" && closeTopmostOpenModal()) {
+      e.preventDefault();
+      e.stopPropagation();
+      return;
+    }
     if (e.target.tagName === "INPUT" || e.target.tagName === "TEXTAREA" || e.target.isContentEditable) return;
 
     const key = e.key;
@@ -5694,11 +7289,7 @@ ${content}
         openHelp();
       }
     } else if (key === "Escape") {
-      if (algoModal && !algoModal.hidden && algoModal.style.display !== "none") {
-        // Settings is open: close only it, not the video behind it.
-        closeAlgorithmModal();
-        return;
-      }
+      if (closeTopmostOpenModal()) return;
       if (watchView && !watchView.hidden) {
         if (watchView.classList.contains("miniplayer-mode")) {
           closeWatch(true);
@@ -5706,10 +7297,6 @@ ${content}
           minimizeToMiniplayer();
         }
       }
-      closeHelp();
-      closeAbout();
-      closeSuggest();
-      closeAlgorithmModal();
     } else if (key === "a" || key === "A") {
       e.preventDefault();
       if (algoModal && !algoModal.hidden && algoModal.style.display !== "none") {
@@ -5781,7 +7368,7 @@ ${content}
   // Render Studied Videos Feed
   function renderStudiedFeed() {
     if (chipsBar) chipsBar.style.display = "none";
-    if (watchView) watchView.hidden = true;
+    if (watchView && !watchView.classList.contains("miniplayer-mode")) watchView.hidden = true;
     if (appEl) appEl.hidden = false;
 
     const notesObj = state.notes || {};
@@ -5791,7 +7378,7 @@ ${content}
         const text = typeof item === "string" ? item : item?.text;
         const updatedAt = typeof item === "object" ? item?.updatedAt : null;
         if (!text || !text.trim()) return null;
-        const video = engine.byId.get(id) || loadedVideosMap.get(id) || {
+        const video = (engine && engine.byId && engine.byId.get(id)) || loadedVideosMap.get(id) || {
           id,
           title: item.title || "Studied Video",
           channel: item.channel || "Curated Channel",
@@ -5813,7 +7400,7 @@ ${content}
           <p style="color:var(--yt-text-secondary); max-width:480px; margin:0 auto 20px; line-height:1.6;">
             Open any educational video to enter the Study Studio. Take notes and insert timestamps to mark key moments. Your studied videos will be saved here.
           </p>
-          <a href="#/" class="btn-pill active" style="text-decoration:none;">Browse Curated Catalog</a>
+          <a href="/" class="btn-pill active" style="text-decoration:none;">Browse Curated Catalog</a>
         </div>`;
       return;
     }
@@ -5866,7 +7453,7 @@ ${content}
     const btnExportVault = document.getElementById("btn-export-vault");
     if (btnExportVault) {
       btnExportVault.onclick = () => {
-        const isFmhyHost = (window.location.hostname || "").includes("fmhy") || window.location.search.includes("brand=fmhy") || window.location.hash.includes("brand=fmhy");
+        const isFmhyHost = document.documentElement.classList.contains("brand-fmhy");
         const vaultHeader = isFmhyHost ? "# fmhytube Study Vault" : "# Suntube Study Vault";
         const vaultFilename = isFmhyHost ? "fmhytube-Study-Vault.md" : "Suntube-Study-Vault.md";
 
@@ -5905,7 +7492,7 @@ ${content}
     const validIds = (ids || []).filter(Boolean);
     if (!validIds.length) return [];
 
-    const missing = validIds.filter((id) => !loadedVideosMap.get(id) && !engine.byId.get(id));
+    const missing = validIds.filter((id) => !loadedVideosMap.get(id) && !(engine && engine.byId && engine.byId.get(id)));
     if (missing.length > 0) {
       await Promise.all(
         missing.map(async (id) => {
@@ -5943,7 +7530,7 @@ ${content}
       .map((id) => {
         return (
           loadedVideosMap.get(id) ||
-          engine.byId.get(id) ||
+          (engine && engine.byId && engine.byId.get(id)) ||
           (state.laterCache && state.laterCache[id]) || {
             id,
             title: "Saved Video",
@@ -5957,11 +7544,20 @@ ${content}
   }
 
   // Router
-  async function handleRoute() {
-    // Universal Deep Link Parser: supports ?v=ID, /v/ID, /watch?v=ID, and #/v/ID with ?t= timestamp
+  async function handleRoute(opts = {}) {
+    const keepSettingsOpen = Boolean(opts && !(opts instanceof Event) && opts.keepSettingsOpen);
+    const routeSeq = ++activeRouteSeq;
+    if (window.SuntubePlaylists && window.SuntubePlaylists.isSavePopoverOpen()) {
+      window.SuntubePlaylists.closeSavePopover();
+    }
+    if (window.location.hash && window.location.hash.startsWith("#/")) {
+      replaceAppState(normalizePathUrl(window.location.hash));
+    }
+    lastEventRouteUrl = currentRouteKey();
+    // Universal Deep Link Parser: supports ?v=ID, /v/ID, /watch?v=ID with ?t= timestamp
     const searchParams = new URLSearchParams(window.location.search);
     const qV = searchParams.get("v");
-    const path = window.location.pathname;
+    const path = window.location.pathname || "/";
     let targetVid = null;
     let targetTime = null;
 
@@ -5982,19 +7578,16 @@ ${content}
     if (searchParams.get("t")) {
       targetTime = parseTimeParam(searchParams.get("t"));
     }
-    const hashTimeMatch = window.location.hash.match(/[?&]t=([^&]+)/);
-    if (hashTimeMatch) {
-      targetTime = parseTimeParam(hashTimeMatch[1]);
-    }
 
     let savedPartyRoom = null;
     try {
       savedPartyRoom = sessionStorage.getItem("party_room_id");
     } catch (_) {}
 
-    const partyParam = searchParams.get("party") || (window.location.hash.match(/[?&]party=([^&]+)/)?.[1]) || (window.location.hash.match(/^#\/party\/([a-zA-Z0-9_-]+)/)?.[1]);
-    const isPartyRoute = window.location.hash === "#/party" || window.location.hash.startsWith("#/party/") || window.location.hash.startsWith("#/party?");
-    const cleanPartyCode = (partyParam ? partyParam.trim().toLowerCase() : (window.location.hash.match(/^#\/party\/([a-zA-Z0-9_-]+)/)?.[1]?.toLowerCase() || savedPartyRoom || "")).trim().toLowerCase();
+    const pathPartyMatch = path.match(/^\/party\/([a-zA-Z0-9_-]+)/);
+    const partyParam = searchParams.get("party") || pathPartyMatch?.[1];
+    const isPartyRoute = path === "/party" || path.startsWith("/party/");
+    const cleanPartyCode = (partyParam ? partyParam.trim().toLowerCase() : (savedPartyRoom || "")).trim().toLowerCase();
 
     if (cleanPartyCode && (!partyState.inParty || partyState.roomId !== cleanPartyCode)) {
       connectPartySocket(cleanPartyCode, false);
@@ -6006,8 +7599,6 @@ ${content}
       targetVid = qV.split("&")[0];
     } else if (path.startsWith("/v/")) {
       targetVid = path.replace(/^\/?v\//, "").split("/")[0].split("?")[0].split("&")[0];
-    } else if (window.location.hash.startsWith("#/v/")) {
-      targetVid = window.location.hash.replace(/^#\/?v\//, "").split("?")[0].split("&")[0];
     }
 
     if (targetVid) {
@@ -6015,41 +7606,57 @@ ${content}
       if (cleanVid) {
         if (currentWatchVideo && (currentWatchVideo.id === cleanVid || currentWatchVideo.id.endsWith(cleanVid)) && watchView && !watchView.hidden) {
           if (watchView.classList.contains("miniplayer-mode")) {
-            expandMiniplayer();
+            expandMiniplayer({ fromRoute: true });
           }
           if (targetTime !== null) seekPlayerTo(targetTime);
           return;
         }
-        const cleanUrl = `/v/${cleanVid}${targetTime ? `?t=${targetTime}` : ""}`;
-        if (window.location.pathname !== `/v/${cleanVid}` && window.location.hash !== `#/v/${cleanVid}`) {
-          window.history.replaceState(null, "", cleanUrl);
+        const listParam = searchParams.get("list") || null;
+        const urlParams = [];
+        if (targetTime) urlParams.push(`t=${targetTime}`);
+        if (partyParam) urlParams.push(`party=${encodeURIComponent(partyParam.trim().toLowerCase())}`);
+        if (listParam) urlParams.push(`list=${encodeURIComponent(listParam)}`);
+        const cleanUrl = `/v/${encodeURIComponent(cleanVid)}${urlParams.length ? `?${urlParams.join("&")}` : ""}`;
+        if (currentRouteKey() !== cleanUrl || window.location.hash) {
+          replaceAppState(cleanUrl);
         }
-        openWatch(cleanVid, targetTime);
+        openWatch(cleanVid, targetTime, { fromRoute: true, listId: listParam });
         return;
       }
     }
 
-    const hash = window.location.hash || "#/";
     const dismissed = new Set(state.dismissed || []);
 
-    if (hash === "#/algorithm") {
+    if (path === "/algorithm") {
       openAlgorithmModal("visualize");
-    } else if (hash === "#/settings") {
+    } else if (path === "/settings") {
       openAlgorithmModal("features");
+    } else if (!keepSettingsOpen && algoModal && !algoModal.hidden && algoModal.style.display !== "none") {
+      algoModal.hidden = true;
+      algoModal.style.display = "none";
+      algoDraft = null;
     }
 
     // Sync active sidebar links
     document.querySelectorAll(".sidebar-item").forEach((el) => {
-      el.classList.toggle("active", el.getAttribute("href") === hash);
+      const href = el.getAttribute("href");
+      const isActive =
+        href === path ||
+        (href === "/courses" && path.startsWith("/courses")) ||
+        (href === "/playlists" && (path === "/playlists" || path.startsWith("/playlist")));
+      el.classList.toggle("active", isActive);
     });
+    if (window.SuntubePlaylists) {
+      window.SuntubePlaylists.renderSidebarPlaylists();
+    }
 
     // Sync active mobile bottom nav links
     document.querySelectorAll(".bottom-nav-item").forEach((el) => {
       const nav = el.getAttribute("data-nav");
       if (!nav) return;
-      if (nav === "home" && (hash === "" || hash === "#/" || hash.startsWith("#/?") || hash.startsWith("#/party"))) {
+      if (nav === "home" && (path === "/" || path.startsWith("/party"))) {
         el.classList.add("active");
-      } else if (hash.startsWith(`#/${nav}`)) {
+      } else if (path.startsWith(`/${nav}`)) {
         el.classList.add("active");
       } else {
         el.classList.remove("active");
@@ -6057,80 +7664,157 @@ ${content}
     });
 
     // When leaving watch page to browse
-    lastBrowseHash = hash;
+    hasRenderedBrowseView = true;
+    prevRouteWasBrowse = false;
+    lastBrowsePath = path + window.location.search;
+    if (!path.startsWith("/channel/") && !path.startsWith("/v/") && !searchParams.has("channel")) {
+      lastPreChannelPath = path + window.location.search;
+    }
     if (watchView && !watchView.hidden && !watchView.classList.contains("miniplayer-mode")) {
       if (currentWatchVideo) {
-        minimizeToMiniplayer();
+        minimizeToMiniplayer({ skipHistory: true });
       } else {
         closeWatch(true);
       }
     }
     if (chipsWrapper) chipsWrapper.style.display = "flex";
+    if (chipsBar) chipsBar.style.display = "";
     if (appEl) appEl.hidden = false;
 
-    if (hash.startsWith("#/categories")) {
+    if (window.SuntubeCourseSRS && typeof window.SuntubeCourseSRS.updateSidebarDueBadge === "function") {
+      window.SuntubeCourseSRS.updateSidebarDueBadge();
+    }
+
+    if (!path.startsWith("/courses")) {
+      document.body.classList.remove("course-focus-mode", "course-studio-mode");
+    }
+
+    if (path.startsWith("/courses")) {
+      currentCategory = "";
+      if (chipsWrapper) chipsWrapper.style.display = "none";
+      if (!window.SuntubeCourses || typeof window.SuntubeCourses.renderRoute !== "function") {
+        if (appEl) {
+          appEl.innerHTML = `<div style="text-align:center; padding: 72px 20px; color: var(--yt-text-secondary);">Loading interactive courses...</div>`;
+        }
+        try {
+          await ensureCoursesLoaded();
+        } catch (err) {
+          if (appEl && routeSeq === activeRouteSeq) {
+            appEl.innerHTML = `<div style="text-align:center; padding: 72px 20px;"><h2>Failed to load courses</h2><p style="color:var(--yt-text-secondary);">Please refresh and try again.</p></div>`;
+          }
+          return;
+        }
+        if (routeSeq !== activeRouteSeq) return;
+      }
+      if (window.SuntubeCourseSRS && typeof window.SuntubeCourseSRS.updateSidebarDueBadge === "function") {
+        window.SuntubeCourseSRS.updateSidebarDueBadge();
+      }
+      if (window.SuntubeCourses && typeof window.SuntubeCourses.renderRoute === "function") {
+        window.SuntubeCourses.renderRoute(appEl, path + window.location.search);
+      }
+      return;
+    }
+
+    if (path.startsWith("/categories")) {
       currentCategory = "";
       renderCategoriesPage();
       return;
     }
 
-    if (hash.startsWith("#/channels")) {
+    if (path.startsWith("/channels")) {
       currentCategory = "";
       if (chipsWrapper) chipsWrapper.style.display = "none";
       renderChannelsPage();
       return;
     }
 
-    if (hash.startsWith("#/channel/")) {
+    if (path.startsWith("/channel/")) {
       currentCategory = "";
       if (chipsWrapper) chipsWrapper.style.display = "none";
-      const channelIdentifier = decodeURIComponent(hash.slice(10));
+      const channelIdentifier = decodeURIComponent(path.slice(9));
       renderChannelPage(channelIdentifier);
       return;
     }
 
-    if (hash.startsWith("#/studied")) {
+    if (path.startsWith("/studied")) {
       currentCategory = "";
       if (chipsWrapper) chipsWrapper.style.display = "none";
       renderStudiedFeed();
       return;
     }
 
-    if (hash.startsWith("#/later")) {
+    if (path.startsWith("/later")) {
       currentCategory = "";
       if (chipsWrapper) chipsWrapper.style.display = "none";
       const vids = await resolveVideos(state.later);
+      if (routeSeq !== activeRouteSeq) return;
       renderFeed(vids, "Watch Later", `${vids.length} videos`);
       return;
     }
 
-    if (hash.startsWith("#/liked")) {
+    if (path === "/playlists") {
+      currentCategory = "";
+      if (chipsWrapper) chipsWrapper.style.display = "none";
+      if (window.SuntubePlaylists) {
+        window.SuntubePlaylists.renderPlaylistsIndex(appEl);
+      }
+      return;
+    }
+
+    if (path === "/playlist" || path.startsWith("/playlist/")) {
+      currentCategory = "";
+      if (chipsWrapper) chipsWrapper.style.display = "none";
+      if (window.SuntubePlaylists) {
+        window.SuntubePlaylists.renderPlaylistRoute(appEl, path, window.location.hash);
+      }
+      return;
+    }
+
+    if (path.startsWith("/liked")) {
       currentCategory = "";
       if (chipsWrapper) chipsWrapper.style.display = "none";
       const vids = await resolveVideos(state.likes);
+      if (routeSeq !== activeRouteSeq) return;
       renderFeed(vids, "Liked Videos", `${vids.length} videos`);
       return;
     }
 
-    if (hash.startsWith("#/history")) {
+    if (path.startsWith("/history")) {
       currentCategory = "";
       if (chipsWrapper) chipsWrapper.style.display = "none";
       const vids = await resolveVideos(state.history);
+      if (routeSeq !== activeRouteSeq) return;
       renderFeed(vids, "Watch History", `${vids.length} videos`);
       return;
     }
 
-    // Category, Search, or Channel filter from hash params
-    const queryIdx = hash.indexOf("?");
-    let catParam = "";
-    let qParam = "";
-    let channelParam = "";
-    if (queryIdx >= 0) {
-      const params = new URLSearchParams(hash.slice(queryIdx + 1));
-      catParam = params.get("category") || "";
-      qParam = params.get("q") || "";
-      channelParam = params.get("channel") || "";
+    // Category, Search, Duration, or Channel filter from URL query params
+    const catParam = searchParams.get("category") || "";
+    const qParam = searchParams.get("q") || "";
+    const channelParam = searchParams.get("channel") || "";
+    const durParam = searchParams.get("dur") || "";
+    const minDurParam = parseInt(searchParams.get("min_dur"), 10);
+    const maxDurParam = parseInt(searchParams.get("max_dur"), 10);
+
+    currentRuntimeFilters.clear();
+    customRuntimeMin = null;
+    customRuntimeMax = null;
+    if (durParam) {
+      durParam.split(",").forEach((id) => {
+        const clean = id.trim();
+        if (RUNTIME_BUCKETS.some((b) => b.id === clean)) {
+          currentRuntimeFilters.add(clean);
+        }
+      });
+    } else {
+      const parsedMin = Number.isFinite(minDurParam) && minDurParam > 0 ? minDurParam : null;
+      const parsedMax = Number.isFinite(maxDurParam) && maxDurParam > 0 ? maxDurParam : null;
+      if (parsedMin === null || parsedMax === null || parsedMin < parsedMax) {
+        customRuntimeMin = parsedMin;
+        customRuntimeMax = parsedMax;
+      }
     }
+    syncRuntimeFilterUI();
 
     if (channelParam) {
       currentCategory = "";
@@ -6139,13 +7823,26 @@ ${content}
       return;
     }
 
+    if (currentCategory !== catParam) window.scrollTo({ top: 0, behavior: "smooth" });
     currentCategory = catParam;
     renderChips();
 
-    if (qParam && searchInput) {
-      searchInput.value = qParam;
+    if (searchInput) {
+      searchInput.value = qParam || "";
     }
     updateSearchClearVisibility();
+
+    if (
+      !qParam &&
+      currentCategory &&
+      state.algorithm &&
+      state.algorithm.mutes &&
+      state.algorithm.mutes[currentCategory]
+    ) {
+      const catObj = categories.find((c) => c.id === currentCategory);
+      renderFeed([], catObj ? catObj.label : "Category Feed");
+      return;
+    }
 
     // Try SQLite Server API first
     feedPage = 1;
@@ -6153,7 +7850,7 @@ ${content}
 
     function applyAlgorithmToVideos(videoList) {
       if (!videoList || !videoList.length) return [];
-      const algo = state.algorithm || { diversity: 0.35, depth: 0.5, discovery: 0.4, boosts: {}, mutes: {} };
+      const algo = state.algorithm || { diversity: 0.35, depth: 0.5, discovery: 0.5, boosts: {}, mutes: {} };
       const taste = computeUserTaste();
       const seenCreators = taste.seenCreators;
       const diversity = typeof algo.diversity === "number" ? algo.diversity : 0.35;
@@ -6247,27 +7944,25 @@ ${content}
 
     async function fetchApiFeed(isNext = false) {
       const currentDismissed = new Set(state.dismissed || []);
-      const recentDismissed = (state.dismissed || []).slice(-30).reverse();
-      const allSeen = Object.keys(state.seen || {}).slice(-30).reverse();
-      const seenIds = Array.from(new Set([...recentDismissed, ...allSeen])).slice(0, 30).join(",");
+      const seenSet = new Set(Object.keys(state.seen || {}));
       const algo = state.algorithm || {};
       const mutedSlugs = Object.keys(algo.mutes || {}).filter((k) => algo.mutes[k]);
       const taste = computeUserTaste();
-      let url = `/api/feed?page=${feedPage}&limit=36`;
+      const fetchLimit = qParam ? 36 : 48;
+      let url = `/api/feed?page=${feedPage}&limit=${fetchLimit}`;
       if (!qParam) {
-        const feedSeed = Math.floor(Math.random() * 1000);
+        const early = (!isNext && feedPage === 1 && !currentCategory && window.__EARLY_FEED__) ? window.__EARLY_FEED__ : null;
+        const feedSeed = early ? early.seed : Math.floor(Math.random() * 16);
         url += `&seed=${feedSeed}`;
       }
 
       // Feature 2: Duration / Runtime Filtering
-      if (currentRuntimeFilter === "quick") {
-        url += `&max_dur=1200`;
-      } else if (currentRuntimeFilter === "medium") {
-        url += `&min_dur=1200&max_dur=2700`;
-      } else if (currentRuntimeFilter === "long") {
-        url += `&min_dur=2700&max_dur=5400`;
-      } else if (currentRuntimeFilter === "epic") {
-        url += `&min_dur=5400`;
+      if (hasCustomRuntimeRange()) {
+        if (customRuntimeMin !== null) url += `&min_dur=${encodeURIComponent(customRuntimeMin)}`;
+        if (customRuntimeMax !== null) url += `&max_dur=${encodeURIComponent(customRuntimeMax)}`;
+      } else if (currentRuntimeFilters.size > 0) {
+        const durIds = getOrderedRuntimeBuckets().map((b) => b.id).join(",");
+        url += `&dur=${encodeURIComponent(durIds)}`;
       } else if (!qParam && typeof algo.depth === "number" && algo.depth !== 0.5) {
         url += `&depth=${encodeURIComponent(algo.depth)}`;
       }
@@ -6284,16 +7979,47 @@ ${content}
           const boostSlugs = Array.from(new Set([...explicitBoosts, ...taste.topCategories])).slice(0, 6);
           if (boostSlugs.length > 0) url += `&boosts=${encodeURIComponent(boostSlugs.join(","))}`;
           url += `&diversity=${encodeURIComponent(typeof algo.diversity === "number" ? algo.diversity : 0.35)}`;
+          const disc = typeof algo.discovery === "number" ? algo.discovery : 0.5;
+          if (disc !== 0.5) {
+            url += `&discovery=${encodeURIComponent(disc)}`;
+            const topCreators = Object.entries(taste.creatorTally || {})
+              .sort((a, b) => b[1] - a[1])
+              .slice(0, 10)
+              .map(([name]) => name);
+            if (topCreators.length > 0) {
+              url += `&creators=${encodeURIComponent(topCreators.join("|"))}`;
+            }
+          }
         }
-        if (seenIds) url += `&seen=${encodeURIComponent(seenIds)}`;
       }
 
       try {
-        const res = await fetch(url);
-        if (!res.ok) throw new Error("API not available");
-        const data = await res.json();
+        let data = null;
+        if (!isNext && feedPage === 1 && !qParam && !currentCategory && window.__EARLY_FEED__) {
+          const early = window.__EARLY_FEED__;
+          window.__EARLY_FEED__ = null;
+          if (early && early.url === url && early.promise) {
+            data = await early.promise;
+          }
+        }
+        if (!data) {
+          const res = await fetch(url);
+          if (routeSeq !== activeRouteSeq) return true;
+          if (!res.ok) throw new Error("API not available");
+          data = await res.json();
+        }
+        if (routeSeq !== activeRouteSeq) return true;
         if (!data || !Array.isArray(data.items) || data.fallback) throw new Error("API fallback");
         data.items = data.items.filter((v) => v && !currentDismissed.has(v.id));
+        if (!qParam && data.items.length > 36) {
+          const unseenItems = data.items.filter((v) => !seenSet.has(v.id));
+          if (unseenItems.length >= 24) {
+            data.items = unseenItems.slice(0, 36);
+          } else {
+            const seenFallback = data.items.filter((v) => seenSet.has(v.id));
+            data.items = unseenItems.concat(seenFallback).slice(0, 36);
+          }
+        }
         if (currentCategory && data.items.length < 12) {
           // If server category query returned fewer than 12 items, fall back to rich client catalog
           throw new Error("Category fallback to local engine");
@@ -6301,26 +8027,25 @@ ${content}
 
         if (qParam && data.items.length === 0) {
           // If server returns 0, fallback to client-side engine with concept bridges!
-          const localResults = engine.search(qParam).filter((v) => !dismissed.has(v.id));
+          const eng = await ensureLocalEngine();
+          if (routeSeq !== activeRouteSeq) return true;
+          const localResults = eng ? eng.search(qParam).filter((v) => !dismissed.has(v.id)) : [];
           if (localResults.length > 0) {
             renderFeed(localResults, `Search results for "${qParam}"`, `${localResults.length} matches`);
             return true;
           }
         }
 
-        if (currentRuntimeFilter === "quick") {
-          data.items = data.items.filter((v) => !v.duration || v.duration < 1200);
-        } else if (currentRuntimeFilter === "medium") {
-          data.items = data.items.filter((v) => v.duration >= 1200 && v.duration < 2700);
-        } else if (currentRuntimeFilter === "long") {
-          data.items = data.items.filter((v) => v.duration >= 2700 && v.duration < 5400);
-        } else if (currentRuntimeFilter === "epic") {
-          data.items = data.items.filter((v) => v.duration >= 5400);
+        if (hasRuntimeFilter()) {
+          data.items = data.items.filter((v) => matchesRuntimeFilter(v.duration));
         }
 
         data.items.forEach((v) => loadedVideosMap.set(v.id, v));
         if (!qParam) {
           data.items = applyAlgorithmToVideos(data.items);
+        }
+        if (!isNext && !qParam && data.items.length === 0) {
+          throw new Error("Empty home API feed fallback");
         }
 
         let feedTitle = "Curated For You";
@@ -6334,7 +8059,7 @@ ${content}
         if (isNext) {
           const grid = document.getElementById("main-video-grid");
           if (grid) {
-            grid.insertAdjacentHTML("beforeend", data.items.map(renderVideoCard).join(""));
+            grid.insertAdjacentHTML("beforeend", data.items.map((v) => renderVideoCard(v, 99)).join(""));
           }
           const loadWrap = document.querySelector(".load-more-wrap");
           if (loadWrap) {
@@ -6395,24 +8120,14 @@ ${content}
 
     // Fallback: Client-side Engine
     function filterByDuration(list) {
-      if (!currentRuntimeFilter) return list;
-      if (currentRuntimeFilter === "quick") {
-        return list.filter((v) => v.duration && v.duration < 1200);
-      }
-      if (currentRuntimeFilter === "medium") {
-        return list.filter((v) => v.duration && v.duration >= 1200 && v.duration < 2700);
-      }
-      if (currentRuntimeFilter === "long") {
-        return list.filter((v) => v.duration && v.duration >= 2700 && v.duration < 5400);
-      }
-      if (currentRuntimeFilter === "epic") {
-        return list.filter((v) => v.duration && v.duration >= 5400);
-      }
-      return list;
+      if (!hasRuntimeFilter()) return list;
+      return list.filter((v) => matchesRuntimeFilter(v.duration));
     }
 
     // When in a Watch Party, render the synchronized room feed (exact same videos in exact same order for all participants)
     if (partyState && partyState.inParty && partyState.roomId && !qParam) {
+      await ensureLocalEngine();
+      if (routeSeq !== activeRouteSeq) return;
       const candidates = filterByDuration(DATA.videos.filter((v) => !dismissed.has(v.id)));
       const roomVideos = enforceCreatorSpacing(
         rankPartyRoomVideos(
@@ -6440,7 +8155,7 @@ ${content}
         shownCount += nextSlice.length;
         const grid = document.getElementById("main-video-grid");
         if (grid && nextSlice.length > 0) {
-          grid.insertAdjacentHTML("beforeend", nextSlice.map(renderVideoCard).join(""));
+          grid.insertAdjacentHTML("beforeend", nextSlice.map((v) => renderVideoCard(v, 99)).join(""));
         }
         const loadWrap = document.querySelector(".load-more-wrap");
         if (loadWrap && shownCount >= roomVideos.length) {
@@ -6464,8 +8179,28 @@ ${content}
       return;
     }
 
+    if (appEl && (!appEl.children.length || !appEl.querySelector("#main-video-grid"))) {
+      const skelCards = Array.from({ length: 12 }, () => `
+        <div class="video-card skeleton-card" aria-hidden="true">
+          <div class="thumb-wrap skeleton-box"></div>
+          <div class="video-info">
+            <div class="skeleton-avatar skeleton-box"></div>
+            <div class="video-meta" style="flex:1;">
+              <div class="skeleton-line skeleton-box" style="width:92%;height:14px;margin-bottom:8px;"></div>
+              <div class="skeleton-line skeleton-box" style="width:62%;height:12px;"></div>
+            </div>
+          </div>
+        </div>`).join("");
+      appEl.innerHTML = `<div class="video-grid skeleton-grid" aria-busy="true">${skelCards}</div>`;
+    }
+
     const apiOk = await fetchApiFeed();
-    if (apiOk) return;
+    if (apiOk || routeSeq !== activeRouteSeq) return;
+
+    try {
+      await ensureLocalEngine();
+    } catch (_) {}
+    if (routeSeq !== activeRouteSeq || !engine) return;
 
     if (qParam) {
       let results = engine.search(qParam).filter((v) => !dismissed.has(v.id));
@@ -6514,10 +8249,9 @@ ${content}
     const tuned = applyAlgorithmToVideos(ranked);
 
     let feedSubtitle = `${DATA.videos.length} videos in catalog`;
-    if (currentRuntimeFilter === "quick") feedSubtitle = `${tuned.length} quick essays (< 20m)`;
-    else if (currentRuntimeFilter === "medium") feedSubtitle = `${tuned.length} essays (20–45m)`;
-    else if (currentRuntimeFilter === "long") feedSubtitle = `${tuned.length} deep dives (45–90m)`;
-    else if (currentRuntimeFilter === "epic") feedSubtitle = `${tuned.length} epic essays (90m+)`;
+    if (hasRuntimeFilter()) {
+      feedSubtitle = `${tuned.length} essays (${formatRuntimePillLabel()})`;
+    }
 
     renderFeed(tuned, "Curated For You", feedSubtitle);
 
@@ -6531,14 +8265,91 @@ ${content}
   initMiniplayerDragAndResize();
 
   // Initial render
+  if (window.SuntubePlaylists) {
+    window.SuntubePlaylists.init({
+      state,
+      saveState,
+      getVideo: (id) =>
+        loadedVideosMap.get(id) ||
+        (typeof engine !== "undefined" && engine && engine.byId && engine.byId.get(id)) ||
+        (state.laterCache && state.laterCache[id]) ||
+        null,
+      cacheVideo: cacheLaterVideo,
+      fetchVideoById: async (id) => {
+        const res = await fetch(`/api/video?id=${encodeURIComponent(id)}`);
+        if (!res.ok) return null;
+        const row = await res.json();
+        if (!row || row.error) return null;
+        const v = {
+          id: row.id || id,
+          title: row.title || "YouTube Video",
+          channel: row.channel || "Curated Channel",
+          channelId: row.channel_id || row.channelId || "",
+          channelAvatar: row.channel_avatar || row.channelAvatar || "",
+          category: row.category || "",
+          categorySlug: row.category_slug || row.categorySlug || row.area || "",
+          thumb: row.thumb || `https://i.ytimg.com/vi/${encodeURIComponent(id)}/hqdefault.jpg`,
+          published: row.published || "",
+          views: row.views || 0,
+          duration: row.duration || 0,
+          description: row.description || "",
+          quality: row.quality || 0,
+        };
+        loadedVideosMap.set(v.id, v);
+        return v;
+      },
+      openWatch,
+      navigateToPath,
+      showToast,
+      updateUIButtons,
+      formatDuration,
+      esc,
+      thumbSrc,
+      videoHref,
+      getCurrentWatchVideo: () => currentWatchVideo,
+      switchStudioTab,
+    });
+  }
   setupStudioScratchpad();
   setupWatchParty();
   updateBadges();
   renderChips();
   handleRoute();
   setupChangelog();
-  window.addEventListener("hashchange", handleRoute);
-  window.addEventListener("popstate", handleRoute);
+  try {
+    if (localStorage.getItem("suntube.courses.srs.v1") || localStorage.getItem("suntube.courses.v1")) {
+      const loadSrsBadge = () => {
+        Promise.all([
+          loadScriptOnce("/data/courses.js"),
+          loadScriptOnce("/js/course-srs.js"),
+        ]).then(() => {
+          if (window.SuntubeCourseSRS && typeof window.SuntubeCourseSRS.updateSidebarDueBadge === "function") {
+            window.SuntubeCourseSRS.updateSidebarDueBadge();
+          }
+        }).catch(() => {});
+      };
+      if (typeof requestIdleCallback === "function") {
+        requestIdleCallback(loadSrsBadge, { timeout: 2500 });
+      } else {
+        setTimeout(loadSrsBadge, 1500);
+      }
+    }
+  } catch (_) {}
+  function onBrowserRouteEvent() {
+    const key = currentRouteKey();
+    const hasLegacyHash = window.location.hash && window.location.hash.startsWith("#/");
+    if (!hasLegacyHash && key === lastEventRouteUrl) return;
+    if (window.history.state && typeof window.history.state.appIdx === "number") {
+      currentHistoryIdx = window.history.state.appIdx;
+    } else {
+      currentHistoryIdx += 1;
+      window.history.replaceState({ appIdx: currentHistoryIdx }, "", window.location.href);
+    }
+    lastEventRouteUrl = key;
+    handleRoute();
+  }
+  window.addEventListener("hashchange", onBrowserRouteEvent);
+  window.addEventListener("popstate", onBrowserRouteEvent);
 
   function setupChangelog() {
     const entries = Array.isArray(window.FMHY_CHANGELOG) ? window.FMHY_CHANGELOG : [];
@@ -6677,7 +8488,7 @@ ${content}
           const chName = btn.getAttribute("data-changelog-channel");
           closeChangelogModal();
           if (chName) {
-            window.location.hash = `#/channel/${encodeURIComponent(chName)}`;
+            navigateToPath(`/channel/${encodeURIComponent(chName)}`);
           }
         });
       });
@@ -6776,6 +8587,7 @@ ${content}
     const qs = window.location.search || "";
     const isDeepLink =
       path.startsWith("/v/") ||
+      path.startsWith("/party") ||
       qs.includes("v=") ||
       qs.includes("party=") ||
       hash.startsWith("#/v/") ||
@@ -6785,4 +8597,36 @@ ${content}
       setTimeout(openChangelogModal, 400);
     }
   }
+
+  // Keep state synchronized across open tabs (History, Continue Watching, Liked, Watch Later, Settings)
+  window.addEventListener("storage", (e) => {
+    if (e.key === "party_username") {
+      if (typeof partyState === "object" && partyState) {
+        partyState.username = e.newValue || "";
+      }
+      return;
+    }
+    if (e.key !== null && e.key !== KEY) return;
+    const fresh = loadState();
+    Object.assign(state, fresh);
+    document.documentElement.setAttribute("data-theme", state.theme === "light" ? "light" : "dark");
+    updateBadges();
+    updateUIButtons();
+    updateFeedShelves();
+    syncSettingsSwitches();
+    if (algoModal && !algoModal.hidden) {
+      renderAlgorithmModalContent();
+    }
+    const path = window.location.pathname || "/";
+    const inFullWatch = watchView && !watchView.hidden && !watchView.classList.contains("miniplayer-mode");
+    if (
+      !inFullWatch &&
+      (path.startsWith("/history") ||
+        path.startsWith("/liked") ||
+        path.startsWith("/later") ||
+        path.startsWith("/studied"))
+    ) {
+      handleRoute();
+    }
+  });
 })();

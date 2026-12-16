@@ -1623,5 +1623,3 @@ const CHANNEL_AVATARS = {
 if (typeof window !== "undefined") {
   window.CHANNEL_AVATARS = CHANNEL_AVATARS;
 }
-export { CHANNEL_AVATARS };
-export default CHANNEL_AVATARS;

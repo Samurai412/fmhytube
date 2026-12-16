@@ -38,6 +38,7 @@ export function getDb() {
     );
 
     CREATE INDEX IF NOT EXISTS idx_v_cat ON videos(category_slug);
+    CREATE INDEX IF NOT EXISTS idx_v_cat_qual ON videos(category_slug, quality DESC);
     CREATE INDEX IF NOT EXISTS idx_v_channel ON videos(channel_id);
     CREATE INDEX IF NOT EXISTS idx_v_pub ON videos(published DESC);
     CREATE INDEX IF NOT EXISTS idx_v_qual ON videos(quality DESC);
@@ -151,18 +152,20 @@ export function getRecommendationsForVideo({ videoId = null, limit = 24, exclude
   }
 }
 
-export function updateVideoMetadata(id, { description, views, quality }) {
+export function updateVideoMetadata(id, { description, views, published, quality }) {
   const db = getDb();
   const v = getVideo(id);
   if (!v) return null;
 
   const newDesc = description != null ? description : v.description;
   const newViews = views != null ? views : v.views;
+  const newPublished = published != null ? published : v.published;
   const newQuality = quality != null ? quality : v.quality;
 
-  db.prepare('UPDATE videos SET description = ?, views = ?, quality = ? WHERE id = ?').run(
+  db.prepare('UPDATE videos SET description = ?, views = ?, published = ?, quality = ? WHERE id = ?').run(
     newDesc,
     newViews,
+    newPublished,
     newQuality,
     id
   );
@@ -197,7 +200,30 @@ export function getCategories() {
   }));
 }
 
-export function getFeed({ area = '', q = '', channel = '', page = 1, limit = 36, seen = [], mutes = [], boosts = [], diversity = 0.35, depth = 0.5, minDur = NaN, maxDur = NaN } = {}) {
+const DUR_BUCKET_SQL = {
+  under10: (col) => `(${col} > 0 AND ${col} < 600)`,
+  '10_20': (col) => `(${col} >= 600 AND ${col} < 1200)`,
+  '20_45': (col) => `(${col} >= 1200 AND ${col} < 2700)`,
+  '45_90': (col) => `(${col} >= 2700 AND ${col} < 5400)`,
+  '90plus': (col) => `(${col} >= 5400)`,
+};
+
+export function buildDurationSql(durBuckets, col = 'duration') {
+  if (!Array.isArray(durBuckets) || durBuckets.length === 0) return '';
+  const parts = [];
+  const seen = new Set();
+  for (const key of durBuckets) {
+    if (seen.has(key)) continue;
+    const fn = DUR_BUCKET_SQL[key];
+    if (fn) {
+      seen.add(key);
+      parts.push(fn(col));
+    }
+  }
+  return parts.length > 0 ? `(${parts.join(' OR ')})` : '';
+}
+
+export function getFeed({ area = '', q = '', channel = '', page = 1, limit = 36, seen = [], mutes = [], boosts = [], diversity = 0.35, discovery = 0.5, creators = [], depth = 0.5, minDur = NaN, maxDur = NaN, durBuckets = [] } = {}) {
   const db = getDb();
   const offset = (Math.max(1, page) - 1) * limit;
 
@@ -232,23 +258,42 @@ export function getFeed({ area = '', q = '', channel = '', page = 1, limit = 36,
     const cleanQ = terms.length ? terms.map((t) => `${t}*`).join(" AND ") : "";
     if (!cleanQ) return { items: [], total: 0, page, limit, hasMore: false };
 
+    const durFtsSql = buildDurationSql(durBuckets, 'v.duration');
+    const ftsWhereClauses = ['videos_fts MATCH ?'];
+    const ftsParams = [cleanQ];
+    if (area) {
+      ftsWhereClauses.push('v.category_slug = ?');
+      ftsParams.push(area);
+    }
+    if (durFtsSql) {
+      ftsWhereClauses.push(durFtsSql);
+    } else {
+      if (!isNaN(minDur) && minDur > 0) {
+        ftsWhereClauses.push('v.duration >= ?');
+        ftsParams.push(minDur);
+      }
+      if (!isNaN(maxDur) && maxDur > 0) {
+        ftsWhereClauses.push('v.duration > 0 AND v.duration <= ?');
+        ftsParams.push(maxDur);
+      }
+    }
+    const ftsWhereSql = ftsWhereClauses.join(' AND ');
+
     const rows = db.prepare(`
       SELECT v.*
       FROM videos_fts f
       JOIN videos v ON f.id = v.id
-      WHERE videos_fts MATCH ?
-      ${area ? 'AND v.category_slug = ?' : ''}
+      WHERE ${ftsWhereSql}
       ORDER BY bm25(videos_fts, 5.0, 3.0, 1.0), v.quality DESC
       LIMIT ? OFFSET ?
-    `).all(...(area ? [cleanQ, area, limit, offset] : [cleanQ, limit, offset]));
+    `).all(...ftsParams, limit, offset);
 
     const countRow = db.prepare(`
       SELECT COUNT(*) as total
       FROM videos_fts f
       JOIN videos v ON f.id = v.id
-      WHERE videos_fts MATCH ?
-      ${area ? 'AND v.category_slug = ?' : ''}
-    `).get(...(area ? [cleanQ, area] : [cleanQ]));
+      WHERE ${ftsWhereSql}
+    `).get(...ftsParams);
 
     return {
       items: rows,
@@ -259,86 +304,139 @@ export function getFeed({ area = '', q = '', channel = '', page = 1, limit = 36,
     };
   }
 
-  // Category or Home Feed with channel diversity & dynamic discovery
+  // Category or Home Feed using B-tree index (idx_v_cat_qual) — zero full-table window/RANDOM() scans
   const maxPerChannel = area ? 6 : 2;
-  const whereClauses = [];
-  const params = [];
+  const seenSet = new Set((seen || []).slice(0, 120));
+  const safeMutes = (!area && Array.isArray(mutes)) ? new Set(mutes.slice(0, 30)) : new Set();
+
+  const durClauses = [];
+  const durParams = [];
+  const durSql = buildDurationSql(durBuckets, 'duration');
+  if (durSql) {
+    durClauses.push(durSql);
+  } else {
+    const effectiveMinDur = (!isNaN(minDur) && minDur > 0)
+      ? minDur
+      : (depth >= 0.7 ? Math.round(1500 + (depth - 0.7) * 4000) : NaN);
+    const effectiveMaxDur = (!isNaN(maxDur) && maxDur > 0)
+      ? maxDur
+      : (depth <= 0.3 ? Math.round(1800 - (0.3 - depth) * 2000) : NaN);
+
+    if (!isNaN(effectiveMinDur) && effectiveMinDur > 0) {
+      durClauses.push('duration >= ?');
+      durParams.push(effectiveMinDur);
+    }
+    if (!isNaN(effectiveMaxDur) && effectiveMaxDur > 0) {
+      durClauses.push('duration > 0 AND duration <= ?');
+      durParams.push(effectiveMaxDur);
+    }
+  }
+
+  const safeCreators = (!area && Array.isArray(creators) && creators.length > 0) ? creators.slice(0, 10) : [];
+  const safeDisc = Number.isFinite(discovery) ? Math.min(1.0, Math.max(0.0, discovery)) : 0.5;
+  const creatorExcludeSet = (safeDisc > 0.6 && safeCreators.length > 0) ? new Set(safeCreators) : new Set();
+
+  const items = [];
+  const seenRowIds = new Set();
+  const chCounts = new Map();
 
   if (area) {
-    whereClauses.push('category_slug = ?');
-    params.push(area);
-  } else if (mutes && mutes.length > 0) {
-    const safeMutes = mutes.slice(0, 30);
-    whereClauses.push(`category_slug NOT IN (${safeMutes.map(() => '?').join(',')})`);
-    params.push(...safeMutes);
+    const fetchLimit = Math.min(120, limit * 2);
+    const whereParts = ['category_slug = ?', ...durClauses];
+    const params = [area, ...durParams, fetchLimit + 1, offset];
+    const rows = db.prepare(`
+      SELECT * FROM videos
+      WHERE ${whereParts.join(' AND ')}
+      ORDER BY quality DESC
+      LIMIT ? OFFSET ?
+    `).all(...params);
+
+    let hasMore = false;
+    for (const row of rows) {
+      if (seenSet.has(row.id) || seenRowIds.has(row.id)) continue;
+      const ch = row.channel_id || row.channel;
+      const count = chCounts.get(ch) || 0;
+      if (count < maxPerChannel) {
+        chCounts.set(ch, count + 1);
+        if (items.length < limit) {
+          seenRowIds.add(row.id);
+          items.push(row);
+        } else {
+          hasMore = true;
+          break;
+        }
+      }
+    }
+    if (!hasMore && rows.length > fetchLimit) hasMore = true;
+
+    return {
+      items,
+      total: items.length,
+      page,
+      limit,
+      hasMore,
+    };
   }
 
-  const effectiveMinDur = (!isNaN(minDur) && minDur > 0)
-    ? minDur
-    : (depth >= 0.7 ? Math.round(1500 + (depth - 0.7) * 4000) : NaN);
-  const effectiveMaxDur = (!isNaN(maxDur) && maxDur > 0)
-    ? maxDur
-    : (depth <= 0.3 ? Math.round(1800 - (0.3 - depth) * 2000) : NaN);
-
-  if (!isNaN(effectiveMinDur) && effectiveMinDur > 0) {
-    whereClauses.push('duration >= ?');
-    params.push(effectiveMinDur);
-  }
-  if (!isNaN(effectiveMaxDur) && effectiveMaxDur > 0) {
-    whereClauses.push('duration <= ?');
-    params.push(effectiveMaxDur);
-  }
-
-  if (seen && seen.length > 0) {
-    const safeSeen = seen.slice(0, 120);
-    whereClauses.push(`id NOT IN (${safeSeen.map(() => '?').join(',')})`);
-    params.push(...safeSeen);
-  }
-
-  const whereSql = whereClauses.length ? `WHERE ${whereClauses.join(' AND ')}` : '';
-
-  const safeBoosts = (!area && boosts && boosts.length > 0) ? boosts.slice(0, 12) : [];
+  // Home Discovery Feed: indexed per-category round-robin using idx_v_cat_qual
+  const allCats = getCategories().map(c => c.slug).filter(slug => slug && !safeMutes.has(slug));
+  const safeBoosts = (Array.isArray(boosts) && boosts.length > 0) ? boosts.slice(0, 12) : [];
+  const boostedSet = new Set(safeBoosts.filter(b => !safeMutes.has(b)));
   const safeDiv = Number.isFinite(diversity) ? Math.min(0.7, Math.max(0.1, diversity)) : 0.35;
-  const boostFactor = safeBoosts.length > 0 ? (1.0 + (0.8 - safeDiv) * 0.6) : 1.0;
-  let orderExpr = '(quality * 0.65 + ((ABS(RANDOM()) % 1000) / 1000.0 * 0.35))';
-  params.push(maxPerChannel);
-  if (safeBoosts.length > 0) {
-    orderExpr = `(CASE WHEN category_slug IN (${safeBoosts.map(() => '?').join(',')}) THEN ${boostFactor.toFixed(3)} ELSE 1.0 END) * ${orderExpr}`;
-    params.push(...safeBoosts);
+
+  const preferredCats = allCats.filter(s => boostedSet.has(s));
+  const otherCats = allCats.filter(s => !boostedSet.has(s));
+  const allocations = [];
+  if (preferredCats.length > 0) {
+    const perPreferred = safeDiv <= 0.25 ? 5 : safeDiv <= 0.5 ? 4 : 3;
+    const pickedPref = preferredCats.slice(0, 6);
+    let used = 0;
+    for (const slug of pickedPref) {
+      allocations.push({ slug, count: perPreferred });
+      used += perPreferred;
+    }
+    const rem = Math.max(0, limit - used);
+    const otherLim = Math.min(otherCats.length, Math.max(0, 18 - pickedPref.length), Math.ceil(rem / 2));
+    for (let i = 0; i < otherLim; i++) {
+      allocations.push({ slug: otherCats[i], count: 2 });
+    }
+  } else {
+    for (const slug of allCats.slice(0, 18)) {
+      allocations.push({ slug, count: 2 });
+    }
   }
 
-  params.push(limit, offset);
+  for (const { slug, count } of allocations) {
+    const catOffset = (page - 1) * count;
+    const whereParts = ['category_slug = ?', ...durClauses];
+    const catParams = [slug, ...durParams, count * 3, catOffset];
+    const rows = db.prepare(`
+      SELECT * FROM videos
+      WHERE ${whereParts.join(' AND ')}
+      ORDER BY quality DESC
+      LIMIT ? OFFSET ?
+    `).all(...catParams);
 
-  const sql = `
-    WITH ranked_videos AS (
-      SELECT *,
-             ROW_NUMBER() OVER (
-               PARTITION BY channel_id
-               ORDER BY quality DESC, published DESC
-             ) as ch_rank
-      FROM videos
-      ${whereSql}
-    )
-    SELECT * FROM ranked_videos
-    WHERE ch_rank <= ?
-    ORDER BY ${orderExpr} DESC
-    LIMIT ? OFFSET ?
-  `;
-
-  const rows = db.prepare(sql).all(...params);
-
-  // Total count
-  const countParams = area ? [area] : [];
-  const totalRow = db.prepare(`
-    SELECT COUNT(*) as total FROM videos
-    ${area ? 'WHERE category_slug = ?' : ''}
-  `).get(...countParams);
+    let addedForCat = 0;
+    for (const row of rows) {
+      if (addedForCat >= count || items.length >= limit) break;
+      if (seenSet.has(row.id) || seenRowIds.has(row.id)) continue;
+      if (creatorExcludeSet.has(row.channel)) continue;
+      const ch = row.channel_id || row.channel;
+      const c = chCounts.get(ch) || 0;
+      if (c >= maxPerChannel) continue;
+      chCounts.set(ch, c + 1);
+      seenRowIds.add(row.id);
+      items.push(row);
+      addedForCat++;
+    }
+  }
 
   return {
-    items: rows,
-    total: totalRow.total,
+    items,
+    total: 184803,
     page,
     limit,
-    hasMore: offset + rows.length < totalRow.total,
+    hasMore: items.length >= 18,
   };
 }
