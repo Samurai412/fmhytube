@@ -8474,14 +8474,13 @@ ${content}
             <div class="changelog-entry-top">
               <span class="changelog-entry-date">${esc(entry.date)}</span>
               ${entry.version ? `<span class="changelog-version-pill">${esc(entry.version)}</span>` : ""}
-              ${isUnseen ? `<span class="changelog-unseen-pill">NEW</span>` : ""}
+              ${isUnseen ? `<span class="changelog-unseen-pill">${idx === 0 ? "LATEST" : "UNREAD"}</span>` : ""}
             </div>
             <h3 class="changelog-entry-title">${esc(entry.title)}</h3>
             <ul class="changelog-items-list">${itemsHtml}</ul>
             ${channelsHtml}
-          </article>
-          ${idx === 0 ? discordBannerHtml : ""}`;
-      }).join("");
+          </article>`;
+      }).join("") + discordBannerHtml;
 
       entriesEl.querySelectorAll("[data-changelog-channel]").forEach((btn) => {
         btn.addEventListener("click", () => {
